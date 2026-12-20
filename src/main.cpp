@@ -104,6 +104,11 @@ int main(int argc, char** argv) {
     if (const char* v = setting("STATUS_JSON")) status_json_path = v;
     if (const char* v = setting("BLOCKLIST")) blocklist_path = v;
     if (const char* v = setting("BANLIST")) banlist_path = v;
+    std::size_t relay_room_kbps = 0;
+    if (const char* v = setting("RELAY_ROOM_KBPS")) {
+        const int parsed = std::atoi(v);
+        if (parsed >= 4 && parsed <= 1048576) relay_room_kbps = static_cast<std::size_t>(parsed);
+    }
     if (const char* v = setting("MAX_ROOMS")) {
         const int parsed = std::atoi(v);
         if (parsed >= 1 && parsed <= 1024) max_rooms = static_cast<std::size_t>(parsed);
@@ -202,6 +207,7 @@ int main(int argc, char** argv) {
 
     psynet::RelayServer server;
     server.set_max_rooms(max_rooms);
+    if (relay_room_kbps) server.set_relay_room_bytes_per_sec(relay_room_kbps * 1024);
     std::string games_error;
     if (!games.empty() && !server.set_games(games, games_error)) {
         std::cerr << "[psynet] Invalid games setting: " << games_error << "\n";
@@ -259,7 +265,7 @@ int main(int argc, char** argv) {
     std::size_t last_rooms = 0;
     auto last_json_write = std::chrono::steady_clock::now();
     while (g_keep_running.load()) {
-        server.poll_once();
+        const std::size_t handled = server.poll_once();
         const std::size_t rooms = server.active_room_count();
         const auto now = std::chrono::steady_clock::now();
         const bool rooms_changed = (rooms != last_rooms);
@@ -273,7 +279,8 @@ int main(int argc, char** argv) {
             server.write_status_json_file(status_json_path);
             last_json_write = now;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        // Keep going while datagrams are waiting; rest briefly only when the socket is idle.
+        if (handled == 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
     server.stop();
