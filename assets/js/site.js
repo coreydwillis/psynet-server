@@ -2,8 +2,10 @@
   var menuBtn = document.getElementById('menuToggle');
   var sidebar = document.getElementById('sidebar');
   if (menuBtn && sidebar) {
+    menuBtn.setAttribute('aria-controls', 'sidebar');
+    menuBtn.setAttribute('aria-expanded', 'false');
     menuBtn.addEventListener('click', function () {
-      sidebar.classList.toggle('open');
+      menuBtn.setAttribute('aria-expanded', String(sidebar.classList.toggle('open')));
     });
   }
 
