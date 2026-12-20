@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+      - run: shellcheck psynet tests/test_update.sh
+      - run: tests/test_update.sh
+      - run: tests/test_update.sh --real
       - run: docker compose up -d --build --wait --wait-timeout 90
       - run: python3 scripts/check_psynet.py 127.0.0.1 --game psychonauts --game dcote
       - run: python3 scripts/psynet_admin.py status

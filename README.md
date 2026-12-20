@@ -20,7 +20,10 @@ cd psynet-server
 cp .env.example .env
 docker compose up -d --build --wait
 python3 scripts/check_psynet.py 127.0.0.1
+./psynet login-message on
 ```
+
+The last line shows available updates when you log in. To install one, run `psynet update`.
 
 Then run `check_psynet.py` with your public address from another network.
 
