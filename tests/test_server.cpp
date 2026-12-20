@@ -220,6 +220,30 @@ void test_relay_routes() {
     CHECK(player.receive().empty() && dcote_host.receive().empty());
 }
 
+// One address can't take all of a room's join slots, and a room's relayed bytes are capped.
+void test_relay_limits() {
+    RelayServer server;
+    server.set_relay_room_bytes_per_sec(4096);
+    CHECK(server.start(0));
+    Peer host(server), flooder(server);
+    CHECK(host.ask(register3("CAMP-9", "psychonauts")).starts_with(registered("CAMP-9")));
+    int opened = 0;
+    for (char c = 'a'; c < 'a' + 6; ++c) {
+        flooder.send("PSY2Q" + std::string("\x06") + "CAMP-9" + std::string(16, c));
+        if (!host.receive().empty()) ++opened;
+    }
+    CHECK(opened == static_cast<int>(RelayServer::kMaxRoutesPerIpPerRoom));
+
+    const std::string route = std::string("\x06") + "CAMP-9" + std::string(16, 'a');
+    const std::string payload(1000, 'x');
+    int delivered = 0;
+    for (int i = 0; i < 8; ++i) {
+        host.send("PSY2D" + route + payload);
+        if (!flooder.receive().empty()) ++delivered;
+    }
+    CHECK(delivered >= 2 && delivered < 8);
+}
+
 } // namespace
 
 int main() {
@@ -230,5 +254,6 @@ int main() {
     test_bad_input();
     test_ownership_bans_and_rate();
     test_relay_routes();
+    test_relay_limits();
     std::cout << "All server tests passed\n";
 }
