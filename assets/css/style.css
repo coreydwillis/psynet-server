@@ -451,8 +451,22 @@ a:hover { text-decoration: underline; }
   .hero h1 { font-size: 1.5rem; }
 }
 
-/* Wide tables scroll on small screens instead of widening the page. */
+/* Keep phone screens from scrolling sideways. */
+.markdown-body :not(pre) > code { overflow-wrap: anywhere; }
+
 @media (max-width: 860px) {
   .markdown-body table { display: block; overflow-x: auto; }
+  .markdown-body td code { overflow-wrap: normal; }
+  .topbar-inner { padding: 0 14px; }
+  .topbar-left { flex: 1; }
+  .topbar-right { flex-shrink: 0; }
+  .brand { min-width: 0; }
   .brand span { overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (max-width: 560px) {
+  /* GitHub is also linked at the bottom of every page. */
+  .topbar-right .gh-link + .gh-link { display: none; }
+  .topbar-left, .topbar-right { gap: 8px; }
+  .menu-toggle, .theme-toggle, .gh-link { padding: 6px 9px; font-size: 0.82rem; }
 }
