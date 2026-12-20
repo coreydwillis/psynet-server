@@ -11,8 +11,6 @@
 
 namespace psynet {
 
-// Rooms from REGISTER and REGISTER2, which have no game field, belong to this game.
-inline constexpr std::string_view kLegacyGame = "psychonauts";
 inline constexpr std::size_t kMaxGames = 16;
 inline constexpr std::size_t kMaxTotalRooms = 1024;
 

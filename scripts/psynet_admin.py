@@ -216,7 +216,7 @@ def query_list(sock: socket.socket, command: str) -> list[dict[str, str]]:
                     "host": parts[9],
                     "password": "yes" if parts[10] == "1" else "no",
                     "name": parts[11],
-                    "version": parts[12] if len(parts) > 12 and parts[12] != "0" else "",
+                    "version": parts[12] if len(parts) > 12 else "",
                 }
             )
         elif parts[1] == "LIST_END":
@@ -225,7 +225,7 @@ def query_list(sock: socket.socket, command: str) -> list[dict[str, str]]:
 
 
 def query_games(sock: socket.socket) -> list[list[str]]:
-    """Returns [game, public rooms, all rooms, room limit] for each game, or [] from an older server."""
+    """Returns [game, public rooms, all rooms, room limit] for each game, or [] if there was no answer."""
     request = "PSYRELAY1|GAMES"
     for _ in range(2):
         sock.send(request.encode("ascii"))
@@ -299,10 +299,11 @@ def cmd_status(target: str) -> int:
 
         games = query_games(sock)
         if not games:
-            print("\nThis server has no game support, so only Psychonauts rooms are shown.")
-        for game, listed, total, limit in games or [["psychonauts", public_rooms, total_rooms, max_rooms]]:
+            print("Error: the server didn't send its game list. Update it to the current psynet-server.", file=sys.stderr)
+            return 1
+        for game, listed, total, limit in games:
             print(f"\n{game}: {listed} public / {total} total (max {limit})")
-            for r in query_list(sock, f"LIST3|{game}" if games else "LIST2"):
+            for r in query_list(sock, f"LIST3|{game}"):
                 pw = " [PW]" if r["password"] == "yes" else ""
                 version = f" | Version: {r['version']}" if r["version"] else ""
                 print(

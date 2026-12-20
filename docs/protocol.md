@@ -42,7 +42,7 @@ Send it again every 5 seconds. A room disappears after 30 seconds without one. W
 | `BLOCKED_NAME\|<code>` | The name filter refused the code or a name |
 | `RATE_LIMIT` | Too many messages (40 a second) or rooms (8) from this address |
 
-Every answer starts with `PSYRELAY1|`. A server from before game support doesn't answer `REGISTER3` or `LIST3` at all.
+Every answer starts with `PSYRELAY1|`.
 
 ## List Rooms
 
@@ -54,9 +54,9 @@ server  PSYRELAY1|LOBBY|<code>|0.0.0.0|27777|<players>|<max>|<mode>|<level>|<hos
 server  PSYRELAY1|LIST_END|<count>
 ```
 
-Answer the challenge from the same socket within 3 seconds. A token matches `[0-9]{1,20}-[0-9]{1,20}` and works once. `LIST3` always challenges.
+Answer the challenge from the same socket within 3 seconds. A token matches `[0-9]{1,20}-[0-9]{1,20}` and works once.
 
-There's one `LOBBY` message per room, up to 64. The address and port are placeholders. `version` is `0` when the host didn't send one. Datagrams can be lost, so compare the number of rooms with `count`, and ignore fields you don't know after `version`.
+There's one `LOBBY` message per room, up to 64. The address and port are placeholders. Datagrams can be lost, so compare the number of rooms with `count`, and ignore fields you don't know after `version`.
 
 Treat everything in a `LOBBY` message as untrusted text. Show rooms with another `version` as unavailable.
 
@@ -77,14 +77,3 @@ Treat everything in a `LOBBY` message as untrusted text. Show rooms with another
 The relay doesn't read the payload. The player picks a random connection ID and sends `Q` with no payload to open a route. The host can send `K` and `D`, and the player can send `R` and `D`. Each route reaches one player. It closes after 30 seconds without a frame from that player, and a room holds 32. The payload can be up to 2048 bytes. If the code doesn't exist, the answer to `Q` is `PSYRELAY1|NOTFOUND|<code>`.
 
 psycoopdx's [`psynet.cpp`](https://github.com/coreydwillis/psycoopdx/blob/main/src/net/psynet.cpp) is a working client, with encryption and the switch to a direct connection.
-
-## Older Commands
-
-These have no game field and mean `psychonauts`. Use `REGISTER3` and `LIST3` in new games.
-
-| Command | Difference |
-| :--- | :--- |
-| `REGISTER2` | `REGISTER3` without `game` and `version`. Answers `INVALID_ROOM` if the server doesn't accept Psychonauts |
-| `LIST2` | Lists Psychonauts rooms, up to 32, without `version`. Challenges only if the operator turned that on |
-| `PING` | Counts Psychonauts rooms |
-| `REGISTER`, `LIST`, `JOIN`, `PSYR` frames | Version 1.0, before encryption. Off unless the operator allows them |

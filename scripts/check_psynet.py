@@ -32,7 +32,7 @@ def check(host, port, wanted):
     print("Directory reachable")
     reply = exchange(host, port, b"PSYRELAY1|GAMES").decode("utf-8", "replace")
     if not reply.startswith("PSYRELAY1|GAMES|"):
-        raise SystemExit("This server is older than psynet-server 1.0 and lists only Psychonauts rooms")
+        raise SystemExit("This server is too old. Update it to the current psynet-server")
     served = [entry.split(":")[0] for entry in reply.split("|")[2:]]
     print("Games: " + ", ".join(served))
     for game in wanted or served:

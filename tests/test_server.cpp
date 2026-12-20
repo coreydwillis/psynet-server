@@ -60,9 +60,6 @@ struct Peer {
     }
 };
 
-std::string register2(const std::string& code) {
-    return "PSYRELAY1|REGISTER2|" + code + "|1|16|coop|CAMA|Raz|1|0|My camp";
-}
 std::string register3(const std::string& code, const std::string& game, const std::string& version = "7",
                       const std::string& is_public = "1") {
     return "PSYRELAY1|REGISTER3|" + code + "|1|8|coop|01_HOUSE|Jack|" + is_public + "|0|My room|" + game + "|" + version;
@@ -100,24 +97,19 @@ void test_rooms_stay_in_their_game() {
     RelayServer server;
     set_games(server, "psychonauts, dcote");
     CHECK(server.start(0));
-    Peer old_host(server), psy_host(server), dcote_host(server), hidden_host(server), browser(server);
-    CHECK(old_host.ask(register2("CAMP-1")).starts_with(registered("CAMP-1")));
+    Peer camp_host(server), psy_host(server), dcote_host(server), hidden_host(server), browser(server);
+    CHECK(camp_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
     CHECK(psy_host.ask(register3("CAMP-2", "psychonauts", "12")).starts_with(registered("CAMP-2")));
     CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
     CHECK(hidden_host.ask(register3("INNS-2", "dcote", "7", "0")).starts_with(registered("INNS-2")));
 
-    // Older Psychonauts launchers see only Psychonauts rooms, with the line they know.
-    auto rooms = browser.list("PSYRELAY1|LIST2");
-    CHECK(rooms.size() == 2 && rooms.count("CAMP-1") && rooms.count("CAMP-2"));
-    CHECK(rooms["CAMP-1"] == "PSYRELAY1|LOBBY|CAMP-1|0.0.0.0|27777|1|16|coop|CAMA|Raz|0|My camp");
-    rooms = browser.list("PSYRELAY1|LIST3|psychonauts");
-    CHECK(rooms.size() == 2 && rooms["CAMP-1"].ends_with("|My camp|0") && rooms["CAMP-2"].ends_with("|12"));
+    auto rooms = browser.list("PSYRELAY1|LIST3|psychonauts");
+    CHECK(rooms.size() == 2 && rooms["CAMP-1"].ends_with("|My room|7") && rooms["CAMP-2"].ends_with("|12"));
     rooms = browser.list("PSYRELAY1|LIST3|dcote");
     CHECK(rooms.size() == 1);
     CHECK(rooms["INNS-1"] == "PSYRELAY1|LOBBY|INNS-1|0.0.0.0|27777|1|8|coop|01_HOUSE|Jack|0|My room|7");
-    CHECK(browser.list("PSYRELAY1|LIST").empty());
 
-    CHECK(browser.ask("PSYRELAY1|PING") == "PSYRELAY1|PONG|2|2");
+    CHECK(browser.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|2|2");
     CHECK(browser.ask("PSYRELAY1|PING|dcote") == "PSYRELAY1|PONG|1|2");
     const std::string challenge = browser.ask("PSYRELAY1|GAMES");
     CHECK(challenge.starts_with(kChallenge));
@@ -127,8 +119,7 @@ void test_rooms_stay_in_their_game() {
     // Codes are shared by every game, and a room can't change game.
     CHECK(browser.ask(register3("CAMP-1", "dcote")) == "PSYRELAY1|TAKEN|CAMP-1");
     CHECK(dcote_host.ask(register3("INNS-1", "psychonauts")) == "PSYRELAY1|TAKEN|INNS-1");
-    // A Psychonauts host that updates from REGISTER2 keeps its room.
-    CHECK(old_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
+    CHECK(camp_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
 
     const std::string json = server.build_status_json();
     CHECK(has(json, "\"game\": \"dcote\", \"version\": 7"));
@@ -141,13 +132,10 @@ void test_server_for_one_game() {
     set_games(server, "dcote");
     CHECK(server.start(0));
     Peer peer(server);
-    CHECK(peer.ask(register2("CAMP-1")) == "PSYRELAY1|INVALID_ROOM|CAMP-1");
     CHECK(peer.ask(register3("CAMP-1", "psychonauts")) == "PSYRELAY1|UNSUPPORTED_GAME|psychonauts");
     CHECK(peer.ask("PSYRELAY1|LIST3|psychonauts") == "PSYRELAY1|UNSUPPORTED_GAME|psychonauts");
     CHECK(peer.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|UNSUPPORTED_GAME|psychonauts");
-    CHECK(peer.ask("PSYRELAY1|REGISTER|CAMP-1|1|16|coop|CAMA|Raz") == "PSYRELAY1|INVALID_ROOM|CAMP-1");
-    CHECK(peer.list("PSYRELAY1|LIST2").empty());
-    CHECK(peer.ask("PSYRELAY1|PING") == "PSYRELAY1|PONG|0|0");
+    CHECK(peer.ask("PSYRELAY1|PING|dcote") == "PSYRELAY1|PONG|0|0");
     CHECK(server.active_room_count() == 0);
     CHECK(peer.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
 }
@@ -161,9 +149,9 @@ void test_room_limits() {
     CHECK(peer.ask(register3("D-1", "dcote")).starts_with(registered("D-1")));
     CHECK(peer.ask(register3("D-2", "dcote")) == "PSYRELAY1|FULL");
     CHECK(peer.ask(register3("D-1", "dcote")).starts_with(registered("D-1"))); // a full game still refreshes
-    CHECK(peer.ask(register2("P-1")).starts_with(registered("P-1")));
-    CHECK(peer.ask(register2("P-2")).starts_with(registered("P-2")));
-    CHECK(peer.ask(register2("P-3")) == "PSYRELAY1|FULL");
+    CHECK(peer.ask(register3("P-1", "psychonauts")).starts_with(registered("P-1")));
+    CHECK(peer.ask(register3("P-2", "psychonauts")).starts_with(registered("P-2")));
+    CHECK(peer.ask(register3("P-3", "psychonauts")) == "PSYRELAY1|FULL");
 }
 
 void test_bad_input() {
@@ -178,39 +166,38 @@ void test_bad_input() {
     CHECK(peer.ask(register3("R-1", "dcote") + "|extra") == "PSYRELAY1|INVALID_NAME|R-1");
     CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|9|8|coop|A|Jack|1|0|Room|dcote|1") == "PSYRELAY1|INVALID_ROOM|R-1");
     CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
-    for (const char* ignored : {"PSYRELAY1|LIST3", "PSYRELAY1|LIST3|", "PSYRELAY1|LIST3|../x", "PSYRELAY1|PING|<b>",
+    // Commands from before rooms had a game are gone, so old clients get no answer.
+    for (const char* ignored : {"PSYRELAY1|REGISTER|R-1|1|16|coop|CAMA|Raz", "PSYRELAY1|LIST", "PSYRELAY1|LIST2",
+                                "PSYRELAY1|REGISTER2|R-1|1|16|coop|CAMA|Raz|1|0|My camp", "PSYRELAY1|JOIN|R-1",
+                                "PSYRELAY1|PING", "PSYR\x03R-1hello", "PSYRELAY1|LIST3", "PSYRELAY1|LIST3|", "PSYRELAY1|LIST3|../x", "PSYRELAY1|PING|<b>",
                                 "PSYRELAY1|LIST3|dcote|1-1", "PSYRELAY1|LIST3|dcote|1-1|2"})
         CHECK(peer.ask(ignored).empty());
     CHECK(server.active_room_count() == 0);
 
-    // LIST3 is challenged even when LIST2 isn't, and a token works once and only for its own socket.
+    // A list is always challenged, and a token works once and only for its own socket.
     const std::string challenge = peer.ask("PSYRELAY1|LIST3|dcote");
     CHECK(challenge.starts_with(kChallenge));
     const std::string answer = "PSYRELAY1|LIST3|dcote|" + challenge.substr(kChallenge.size());
     CHECK(other.ask(answer).empty());
     CHECK(peer.ask(answer) == "PSYRELAY1|LIST_END|0");
     CHECK(peer.ask(answer).empty());
-    CHECK(peer.ask("PSYRELAY1|LIST2") == "PSYRELAY1|LIST_END|0");
-    server.set_require_list_proof(true);
-    CHECK(peer.ask("PSYRELAY1|LIST2").starts_with(kChallenge));
 }
 
 void test_ownership_bans_and_rate() {
     RelayServer server;
     CHECK(server.start(0));
     Peer owner(server), attacker(server);
-    CHECK(owner.ask(register2("SAFE")).starts_with(registered("SAFE")));
-    CHECK(attacker.ask(register2("SAFE")) == "PSYRELAY1|TAKEN|SAFE");
+    CHECK(owner.ask(register3("SAFE", "psychonauts")).starts_with(registered("SAFE")));
+    CHECK(attacker.ask(register3("SAFE", "psychonauts")) == "PSYRELAY1|TAKEN|SAFE");
     attacker.send("PSYRELAY1|UNREGISTER|SAFE");
     CHECK(attacker.receive().empty() && server.active_room_count() == 1);
-    CHECK(attacker.ask("PSYRELAY1|JOIN|SAFE") == "PSYRELAY1|ERROR|SAFE|PSYNET2_REQUIRED");
     server.load_ip_banlist_text("# notes\n127.0.0.1 # spam\n");
-    CHECK(attacker.ask("PSYRELAY1|PING").empty());
+    CHECK(attacker.ask("PSYRELAY1|PING|psychonauts").empty());
     server.load_ip_banlist_text("");
     server.set_control_rate_limit(3);
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     bool limited = false;
-    for (int i = 0; i < 6; ++i) limited |= attacker.ask("PSYRELAY1|PING") == "PSYRELAY1|RATE_LIMIT";
+    for (int i = 0; i < 6; ++i) limited |= attacker.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|RATE_LIMIT";
     CHECK(limited);
 }
 
@@ -220,7 +207,7 @@ void test_relay_routes() {
     set_games(server, "psychonauts, dcote");
     CHECK(server.start(0));
     Peer psy_host(server), dcote_host(server), player(server), stranger(server);
-    CHECK(psy_host.ask(register2("CAMP-1")).starts_with(registered("CAMP-1")));
+    CHECK(psy_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
     CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
     const std::string route = std::string("\x06") + "INNS-1" + std::string(16, 'i');
     player.send("PSY2Q" + route);

@@ -1,8 +1,7 @@
 #pragma once
 
 // UDP room directory and fallback relay for one or more games.
-// docs/protocol.md describes every message. REGISTER3 and LIST3 carry a game ID.
-// REGISTER2, LIST2 and the legacy commands predate it and mean "psychonauts".
+// docs/protocol.md describes every message. Every room belongs to one game.
 
 #include "psynet/content_filter.h"
 #include "psynet/games.h"
@@ -34,8 +33,8 @@ struct RelayClientEntry {
 
 struct RelayRoom {
     std::string room_code;
-    std::string game{kLegacyGame};
-    std::uint32_t version = 0; // the game's protocol number, 0 when unknown
+    std::string game;
+    std::uint32_t version = 0; // the game's protocol number
     Endpoint host_endpoint{};
     std::uint8_t player_count = 1;
     std::uint8_t max_players = 16;
@@ -45,8 +44,6 @@ struct RelayRoom {
     std::string server_name;
     bool is_public = true;
     bool has_password = false;
-    std::vector<RelayClientEntry> clients;
-    bool psynet2 = false;
     std::unordered_map<std::string, RelayClientEntry> routes;
     std::chrono::steady_clock::time_point last_heartbeat{};
 };
@@ -56,8 +53,7 @@ public:
     static constexpr std::uint16_t kDefaultPort = 27779;
     static constexpr std::size_t kMaxRooms = 256;
     static constexpr std::size_t kMaxRoomsPerIp = 8;
-    static constexpr std::size_t kMaxListResults = 32;
-    static constexpr std::size_t kMaxProvenListResults = 64;
+    static constexpr std::size_t kMaxListResults = 64;
     static constexpr std::size_t kDefaultControlRatePerSec = 40;
     static constexpr std::size_t kDefaultRelayRatePerSec = 400;
     static constexpr std::size_t kMaxControlPacketBytes = 512;
@@ -130,8 +126,6 @@ public:
         }
         return content_filter_.load_from_file(path);
     }
-    void set_require_list_proof(bool value) { require_list_proof_ = value; }
-    void set_allow_legacy(bool value) { allow_legacy_ = value; }
     void set_private_only(bool value) { private_only_ = value; }
     void load_blocklist_text(const std::string& text) { content_filter_.load_from_text(text); }
     std::size_t blocklist_size() const { return content_filter_.size(); }
@@ -385,7 +379,7 @@ private:
 
     // PSY2 | type | code length | code | opaque 16-byte connection id | payload.
     // Every connection gets its own route. Never broadcast encrypted frames.
-    void route_v2(const ReceivedDatagram& d) {
+    void route_frame(const ReceivedDatagram& d) {
         const auto& p = d.payload;
         if (p.size() < 23 || p.size() > kMaxRelayPacketBytes + 128 ||
             p[5] > 32 || p.size() < 22u + p[5]) return;
@@ -395,7 +389,7 @@ private:
         std::string code(p.begin()+6, p.begin()+6+p[5]);
         if (!is_valid_room_code(code)) return;
         auto it = rooms_.find(code);
-        if (it == rooms_.end() || !it->second.psynet2) {
+        if (it == rooms_.end()) {
             if (request) send_text(transport_, d.from, "PSYRELAY1|NOTFOUND|" + code);
             return;
         }
@@ -427,8 +421,7 @@ private:
 
     // `fields` counts the command's own fields; the challenge token follows them.
     bool allow_listing(const Endpoint& from, const std::vector<std::string>& parts,
-                       std::size_t fields, bool require_proof) {
-        if (!require_proof) return parts.size() == fields;
+                       std::size_t fields) {
         const std::string key = from.ip + ":" + std::to_string(from.port);
         const auto now = std::chrono::steady_clock::now();
         auto existing = list_proofs_.find(key);
@@ -465,51 +458,10 @@ private:
             return;
         }
         if (dgram.payload.size() >= 4 && std::memcmp(dgram.payload.data(), "PSY2", 4) == 0) {
-            route_v2(dgram);
+            route_frame(dgram);
             return;
         }
-        // Check UTF-8 control messages ("PSYRELAY1|...") BEFORE binary 'P','S','Y','R' packets
-        // so "PSYRELAY1|" never collides with the 4-byte 'P','S','Y','R' binary prefix.
-        const bool is_control =
-            dgram.payload.size() >= 10 &&
-            std::memcmp(dgram.payload.data(), "PSYRELAY1|", 10) == 0;
-
-        // Binary symmetric-NAT fallback packet: 'P','S','Y','R' | u8 code_len (<=32) | code | payload
-        if (!is_control && dgram.payload.size() >= 6 &&
-            dgram.payload[0] == 'P' && dgram.payload[1] == 'S' &&
-            dgram.payload[2] == 'Y' && dgram.payload[3] == 'R') {
-            if (!allow_legacy_) return;
-            if (dgram.payload.size() > kMaxRelayPacketBytes) {
-                ++oversized_drops_;
-                return;
-            }
-            if (!check_relay_rate_limit(dgram.from)) {
-                return;
-            }
-            const std::size_t code_len = dgram.payload[4];
-            if (code_len == 0 || code_len > 32 || dgram.payload.size() < 5 + code_len) return;
-            const std::string code(reinterpret_cast<const char*>(dgram.payload.data() + 5), code_len);
-            if (!is_valid_room_code(code)) return;
-            auto it = rooms_.find(code);
-            if (it == rooms_.end()) return;
-            auto& room = it->second;
-            if (room.psynet2) return;
-            if (dgram.from == room.host_endpoint) {
-                for (const auto& client : room.clients) {
-                    transport_.send_to(client.endpoint, dgram.payload);
-                    ++relayed_packets_;
-                }
-            } else {
-                add_client_unique(room, dgram.from);
-                transport_.send_to(room.host_endpoint, dgram.payload);
-                ++relayed_packets_;
-            }
-            return;
-        }
-
-        if (!is_control) {
-            return;
-        }
+        if (dgram.payload.size() < 10 || std::memcmp(dgram.payload.data(), "PSYRELAY1|", 10) != 0) return;
 
         if (dgram.payload.size() > kMaxControlPacketBytes) {
             ++oversized_drops_;
@@ -527,44 +479,32 @@ private:
         }
 
         const std::string& cmd = parts[1];
-        if (!allow_legacy_ && (cmd == "REGISTER" || cmd == "JOIN" || cmd == "LIST")) return;
-        const bool with_game = cmd == "REGISTER3";
-        const bool strict = with_game || cmd == "REGISTER2";
-        if ((cmd == "REGISTER" || strict) && parts.size() >= 8) {
+        if (cmd == "REGISTER3" && parts.size() >= 3) {
             const std::string& code = parts[2];
             if (!is_valid_room_code(code)) return;
 
-            if (strict &&
-                (parts.size() != (with_game ? 13u : 11u) || !valid_public_name(parts[7], 32) || !valid_public_name(parts[10], 48) ||
-                 (parts[8] != "0" && parts[8] != "1") || (parts[9] != "0" && parts[9] != "1"))) {
+            if (parts.size() != 13 || !valid_public_name(parts[7], 32) || !valid_public_name(parts[10], 48) ||
+                (parts[8] != "0" && parts[8] != "1") || (parts[9] != "0" && parts[9] != "1")) {
                 send_text(transport_, dgram.from, "PSYRELAY1|INVALID_NAME|" + code);
                 return;
             }
+            const std::string& game = parts[11];
             unsigned players = 0;
             unsigned max_players = 0;
-            if (strict &&
-                (!read_player_count(parts[3], players) || !read_player_count(parts[4], max_players) ||
-                 max_players == 0 || players > max_players || !is_valid_room_code(parts[5]) ||
-                 parts[5].size() > 24 || !is_valid_room_code(parts[6]) || parts[6].size() > 16)) {
-                send_text(transport_, dgram.from, "PSYRELAY1|INVALID_ROOM|" + code);
-                return;
-            }
-            const std::string game = with_game ? parts[11] : std::string(kLegacyGame);
             std::uint32_t version = 0;
-            if (with_game && (!is_valid_game_id(game) || !read_version(parts[12], version))) {
+            if (!read_player_count(parts[3], players) || !read_player_count(parts[4], max_players) ||
+                max_players == 0 || players > max_players || !is_valid_room_code(parts[5]) ||
+                parts[5].size() > 24 || !is_valid_room_code(parts[6]) || parts[6].size() > 16 ||
+                !is_valid_game_id(game) || !read_version(parts[12], version)) {
                 send_text(transport_, dgram.from, "PSYRELAY1|INVALID_ROOM|" + code);
                 return;
             }
             if (!serves(game)) {
-                // REGISTER2 hosts don't know UNSUPPORTED_GAME, but do report INVALID_ROOM.
-                send_text(transport_, dgram.from,
-                          (with_game ? "PSYRELAY1|UNSUPPORTED_GAME|" : "PSYRELAY1|INVALID_ROOM|") + (with_game ? game : code));
+                send_text(transport_, dgram.from, "PSYRELAY1|UNSUPPORTED_GAME|" + game);
                 return;
             }
             const std::string host_name = sanitize_field(parts[7], 32);
-            const bool is_public = (parts.size() >= 9) ? (parts[8] != "0") : true;
-            const bool has_password = (parts.size() >= 10) ? (parts[9] == "1") : false;
-            const std::string server_name = (parts.size() >= 11) ? sanitize_field(parts[10], 48) : std::string{};
+            const std::string server_name = sanitize_field(parts[10], 48);
 
             if (content_filter_.contains_blocked(code) ||
                 content_filter_.contains_blocked(host_name) ||
@@ -596,20 +536,17 @@ private:
             }
 
             RelayRoom& room = rooms_[code];
-            room.psynet2 = strict;
             room.game = game;
             room.version = version;
             room.room_code = code;
             room.host_endpoint = dgram.from;
-            const int pcount = strict ? static_cast<int>(players) : std::atoi(parts[3].c_str());
-            const int maxp = strict ? static_cast<int>(max_players) : std::atoi(parts[4].c_str());
-            room.player_count = static_cast<std::uint8_t>(std::max(0, std::min(16, pcount)));
-            room.max_players = static_cast<std::uint8_t>(std::max(1, std::min(16, maxp)));
+            room.player_count = static_cast<std::uint8_t>(players);
+            room.max_players = static_cast<std::uint8_t>(max_players);
             room.gamemode = sanitize_field(parts[5], 24);
             room.host_level = sanitize_field(parts[6], 16);
             room.host_name = host_name.empty() ? "Host" : host_name;
-            room.is_public = is_public && !private_only_;
-            room.has_password = has_password;
+            room.is_public = parts[8] == "1" && !private_only_;
+            room.has_password = parts[9] == "1";
             room.server_name = server_name.empty() ? (room.host_name + "'s Lobby") : server_name;
             room.last_heartbeat = std::chrono::steady_clock::now();
 
@@ -628,10 +565,9 @@ private:
         }
 
         if (cmd == "PING") {
-            // PING|<game> counts that game's rooms. A bare PING comes from an older Psychonauts launcher.
-            const std::string game = parts.size() > 2 ? parts[2] : std::string(kLegacyGame);
-            if (!is_valid_game_id(game)) return;
-            if (parts.size() > 2 && !serves(game)) {
+            if (parts.size() != 3 || !is_valid_game_id(parts[2])) return;
+            const std::string& game = parts[2];
+            if (!serves(game)) {
                 send_text(transport_, dgram.from, "PSYRELAY1|UNSUPPORTED_GAME|" + game);
                 return;
             }
@@ -652,7 +588,7 @@ private:
             std::size_t client_count = 0;
             for (const auto& [_, room] : rooms_) {
                 if (room.is_public) ++public_count;
-                client_count += room.clients.size() + room.routes.size();
+                client_count += room.routes.size();
             }
             const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - started_at_).count();
@@ -672,7 +608,7 @@ private:
         }
 
         if (cmd == "GAMES") {
-            if (!allow_listing(dgram.from, parts, 2, true)) return;
+            if (!allow_listing(dgram.from, parts, 2)) return;
             std::string reply = "PSYRELAY1|GAMES";
             for (const auto& rule : games_) {
                 const auto [listed, total] = count_rooms(rule.id);
@@ -683,77 +619,30 @@ private:
             return;
         }
 
-        if (cmd == "LIST" || cmd == "LIST2" || cmd == "LIST3") {
-            const bool by_game = cmd == "LIST3";
-            if (by_game && (parts.size() < 3 || !is_valid_game_id(parts[2]))) return;
-            const std::string game = by_game ? parts[2] : std::string(kLegacyGame);
-            if (by_game && !serves(game)) {
+        if (cmd == "LIST3") {
+            if (parts.size() < 3 || !is_valid_game_id(parts[2])) return;
+            const std::string& game = parts[2];
+            if (!serves(game)) {
                 send_text(transport_, dgram.from, "PSYRELAY1|UNSUPPORTED_GAME|" + game);
                 return;
             }
-            // LIST3 always needs the challenge, so a spoofed address can't be flooded with rooms.
-            if (!allow_listing(dgram.from, parts, by_game ? 3 : 2, by_game || require_list_proof_)) return;
-            const std::size_t max_results = by_game ? kMaxProvenListResults : kMaxListResults;
+            // The challenge means a spoofed address can't be flooded with rooms.
+            if (!allow_listing(dgram.from, parts, 3)) return;
             std::size_t sent = 0;
             for (const auto& [_, room] : rooms_) {
-                if (!room.is_public || room.game != game || room.psynet2 != (cmd != "LIST")) continue;
-                if (sent >= max_results) break;
+                if (!room.is_public || room.game != game) continue;
+                if (sent >= kMaxListResults) break;
                 std::ostringstream oss;
-                oss << "PSYRELAY1|LOBBY|" << room.room_code << "|"
-                    << (room.psynet2 ? "0.0.0.0" : room.host_endpoint.ip) << "|" << (room.psynet2 ? 27777 : room.host_endpoint.port) << "|"
+                // The host's address is never shown
+                oss << "PSYRELAY1|LOBBY|" << room.room_code << "|0.0.0.0|27777|"
                     << static_cast<unsigned>(room.player_count) << "|"
                     << static_cast<unsigned>(room.max_players) << "|"
                     << room.gamemode << "|" << room.host_level << "|" << room.host_name << "|"
-                    << (room.has_password ? "1" : "0") << "|" << room.server_name;
-                if (by_game) oss << "|" << room.version;
+                    << (room.has_password ? "1" : "0") << "|" << room.server_name << "|" << room.version;
                 send_text(transport_, dgram.from, oss.str());
                 ++sent;
             }
             send_text(transport_, dgram.from, "PSYRELAY1|LIST_END|" + std::to_string(sent));
-            return;
-        }
-
-        if (cmd == "JOIN" && parts.size() >= 3) {
-            if (!is_valid_room_code(parts[2])) return;
-            auto it = rooms_.find(parts[2]);
-            if (it == rooms_.end()) {
-                send_text(transport_, dgram.from, "PSYRELAY1|NOTFOUND|" + parts[2]);
-                return;
-            }
-            auto& room = it->second;
-            if (room.psynet2) {
-                send_text(transport_, dgram.from, "PSYRELAY1|ERROR|" + room.room_code + "|PSYNET2_REQUIRED");
-                return;
-            }
-            // Coordinate simultaneous NAT hole-punching between Client and Host.
-            // Clients are added to room.clients only if/when they actually send PSYR relay packets,
-            // so direct-P2P clients never receive unwanted relayed traffic from other peers.
-            send_text(transport_, dgram.from,
-                      "PSYRELAY1|PEER|" + room.room_code + "|" +
-                      room.host_endpoint.ip + "|" + std::to_string(room.host_endpoint.port));
-            send_text(transport_, room.host_endpoint,
-                      "PSYRELAY1|PUNCH|" + room.room_code + "|" +
-                      dgram.from.ip + "|" + std::to_string(dgram.from.port));
-        }
-    }
-
-    static void add_client_unique(RelayRoom& room, const Endpoint& ep) {
-        const auto now = std::chrono::steady_clock::now();
-        for (auto& existing : room.clients) {
-            if (existing.endpoint == ep) {
-                existing.last_seen = now;
-                return;
-            }
-        }
-        // Evict stale clients (>30s inactive) before enforcing the 32-client cap
-        room.clients.erase(
-            std::remove_if(room.clients.begin(), room.clients.end(),
-                           [now](const RelayClientEntry& c) {
-                               return std::chrono::duration<float>(now - c.last_seen).count() > 30.0f;
-                           }),
-            room.clients.end());
-        if (room.clients.size() < 32) {
-            room.clients.push_back(RelayClientEntry{ep, now});
         }
     }
 
@@ -767,13 +656,6 @@ private:
                 std::erase_if(it->second.routes, [now](const auto& entry) {
                     return now - entry.second.last_seen > std::chrono::seconds(30);
                 });
-                auto& clients = it->second.clients;
-                clients.erase(
-                    std::remove_if(clients.begin(), clients.end(),
-                                   [now](const RelayClientEntry& c) {
-                                       return std::chrono::duration<float>(now - c.last_seen).count() > 30.0f;
-                                   }),
-                    clients.end());
                 ++it;
             }
         }
@@ -892,7 +774,7 @@ private:
     std::unordered_map<std::string, IpRateWindow> relay_rate_windows_;
     std::unordered_set<std::string> banned_ips_;
     ContentWordFilter content_filter_;
-    std::vector<GameRule> games_{{std::string(kLegacyGame), 0}};
+    std::vector<GameRule> games_{{"psychonauts", 0}};
     std::string banlist_path_;
     std::filesystem::file_time_type banlist_mtime_{};
     bool banlist_has_mtime_ = false;
@@ -902,8 +784,6 @@ private:
     std::chrono::steady_clock::time_point last_reload_check_{std::chrono::steady_clock::now()};
     std::string server_label_;
     std::string motd_;
-    bool require_list_proof_ = false;
-    bool allow_legacy_ = true;
     std::random_device random_;
     std::unordered_map<std::string, ListProof> list_proofs_;
     bool private_only_ = false;

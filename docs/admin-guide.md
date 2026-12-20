@@ -79,12 +79,9 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 | `PSYNET_GAMES` | `psychonauts, dcote` | Accepted games, each with an optional room limit |
 | `PSYNET_MAX_ROOMS` | `128` | Rooms for all games together, up to 1024 |
 | `PSYNET_NAME`, `PSYNET_MOTD` | | Name and message shown to players |
-| `PSYNET_REQUIRE_LIST_PROOF` | `0` | `1` also challenges the older `LIST2` and `LIST` commands |
 | `PSYNET_PRIVATE_ONLY` | `0` | `1` hides every room from the lists |
 | `PSYNET_ADMIN_DIR` | `./admin` | Folder with the ban and name lists |
 
-`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST`, `PSYNET_STATUS_JSON` and `PSYNET_ALLOW_LEGACY`. Run it with `--help` for the same settings as flags. The old `PSYCOOP_RELAY_` names still work.
+`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for the same settings as flags.
 
 `PSYNET_STATUS_JSON` writes a status file for dashboards every 5 seconds. It includes totals for each game, and the game and version of each public room.
-
-Leave `PSYNET_ALLOW_LEGACY` off on a public server. It's for Psychonauts clients older than PsyNet 2, and it shows hosts' addresses in the room list.

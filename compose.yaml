@@ -20,7 +20,6 @@ services:
       PSYNET_MOTD: ${PSYNET_MOTD:-}
       PSYNET_GAMES: ${PSYNET_GAMES:-psychonauts, dcote}
       PSYNET_MAX_ROOMS: ${PSYNET_MAX_ROOMS:-128}
-      PSYNET_REQUIRE_LIST_PROOF: ${PSYNET_REQUIRE_LIST_PROOF:-0}
       PSYNET_PRIVATE_ONLY: ${PSYNET_PRIVATE_ONLY:-0}
       PSYNET_BANLIST: /etc/psynet/banned-ips.txt
       PSYNET_BLOCKLIST: /etc/psynet/blocked-names.txt
