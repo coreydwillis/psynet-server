@@ -11,6 +11,8 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 - Never puts a host's address in a PsyNet 2 room list.
 - Sends a `LIST3` or `GAMES` answer only after the asker proves it can receive at its address. It also caps how much the directory sends per second, so it's a poor tool for flooding others.
 - Limits messages per address, checks every field, and filters names.
+- Limits how many rooms one address or /24 network can hold, how many join slots in a room one address can take, and how much relayed traffic one room can use.
+- Keeps half of its answer budget for addresses that have answered a challenge, and gives every address its own share, so traffic from spoofed addresses can't stop room lists.
 - Runs in Docker as an ordinary user, with a read-only file system and no extra privileges.
 
 ## Updates
