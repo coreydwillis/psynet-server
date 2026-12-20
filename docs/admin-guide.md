@@ -5,19 +5,43 @@ Run these commands from the `psynet-server` folder on your server.
 ## See What's Running
 
 ```sh
-python3 scripts/psynet_admin.py status
+./psynet status
 docker compose logs --tail 100 directory
 ```
 
-`status` shows the public rooms of each game. Add an address to check another server: `status play.example.org:27779`.
+`status` shows the installed version and the public rooms of each game. To check another server, run `python3 scripts/psynet_admin.py status play.example.org:27779`.
 
 ## Update
 
+Turn on the login message once:
+
 ```sh
-git pull
-docker compose up -d --build --wait
-python3 scripts/check_psynet.py 127.0.0.1
+./psynet login-message on
 ```
+
+From your next login, the server tells you when a new version is out, and you can run `psynet` from any folder. To install the new version:
+
+```sh
+psynet update
+```
+
+It shows what's new and asks before it changes anything. Then it:
+
+1. Builds the new version while the current one keeps running.
+2. Switches over, which stops online play for a few seconds.
+3. Checks that the directory and STUN answer. If anything fails, it goes back to the version you had.
+
+Your `.env`, bans and blocked names stay as they are. Only released versions are installed, and nothing is installed without you. If you changed other files in this folder, it lists them and stops.
+
+| Command | What it does |
+| :--- | :--- |
+| `psynet check` | Says whether an update is available |
+| `psynet update --yes` | Updates without asking |
+| `psynet login-message off` | Removes the login message |
+
+The login message adds three lines to your `~/.profile`, or to `~/.bash_profile` if you have one.
+
+Version 2.0.0 doesn't have this command. To get it, run `git pull` and `docker compose up -d --build --wait` once.
 
 ## Move From psycoopdx's `deploy` Folder
 
@@ -51,6 +75,7 @@ Servers set up before this repository existed run from a psycoopdx checkout. Pla
    docker compose up -d --wait
    python3 scripts/check_psynet.py 127.0.0.1
    docker compose logs directory
+   ./psynet login-message on
    ```
 
    If you copied bans, the log says `Loaded 3 IP banlist entries`, with your number.

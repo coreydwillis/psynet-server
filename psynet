@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Update and check this PsyNet server. Run it without a command for help.
+set -uo pipefail
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
+export GIT_TERMINAL_PROMPT=0
+
+MARK_START="# >>> psynet login message >>>"
+MARK_END="# <<< psynet login message <<<"
+DOCKER=(docker)
+
+usage() {
+    cat <<'TEXT'
+Usage: psynet <command>
+
+  update          Install the newest release, after asking. Add --yes to skip the question
+  check           Say whether an update is available
+  status          Show the version and the public rooms
+  login-message on|off
+                  Show available updates when you log in, and make "psynet" work in any folder
+TEXT
+}
+
+fail() { echo "$*" >&2; exit 1; }
+
+# The release this folder is at. Commits after a release count as that release.
+installed() { git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || echo "unknown"; }
+
+# The newest release on GitHub. Only plain version tags count, such as v2.1.0.
+latest() {
+    timeout "$1" git ls-remote --tags --refs origin 'v*' 2>/dev/null \
+        | sed -nE 's|^.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$|\1|p' | sort -V | tail -n 1
+}
+
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+
+major() { local v=${1#v}; echo "${v%%.*}"; }
+
+notes_url() {
+    local url; url=$(git remote get-url origin)
+    echo "${url%.git}/releases/tag/$1"
+}
+
+find_docker() {
+    docker info >/dev/null 2>&1 && return
+    command -v sudo >/dev/null && DOCKER=(sudo docker)
+    "${DOCKER[@]}" info >/dev/null || fail "Can't reach Docker. Is it installed and running?"
+}
+
+compose() { "${DOCKER[@]}" compose "$@"; }
+
+# Keeps the images that work now, so going back needs no build and no download.
+keep_images() {
+    local image
+    for image in $(compose config --images); do
+        "${DOCKER[@]}" image inspect "$image" >/dev/null 2>&1 || continue
+        "${DOCKER[@]}" tag "$image" "${image%%:*}:previous" || return 1
+        KEPT+=("$image")
+    done
+}
+
+go_back() {
+    trap '' INT TERM HUP
+    echo "Going back to $FROM..."
+    git reset -q --keep "$FROM_COMMIT"
+    local image
+    for image in ${KEPT[@]+"${KEPT[@]}"}; do
+        "${DOCKER[@]}" tag "${image%%:*}:previous" "$image"
+    done
+    if [ "$SWITCHED" = 1 ]; then
+        compose up -d --no-build --wait --wait-timeout 90 \
+            || fail "The old version didn't start either. See: docker compose logs"
+    fi
+    fail "The update wasn't installed. $FROM is still in use."
+}
+
+update() {
+    local yes=0 to answer
+    case "${1:-}" in
+        "") ;;
+        --yes|-y) yes=1 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+
+    if command -v flock >/dev/null; then
+        exec 9>"$(git rev-parse --git-dir)/psynet-update.lock"
+        flock -n 9 || fail "Another update is already running."
+    fi
+
+    FROM=$(installed)
+    to=$(latest 20)
+    [ -n "$to" ] || fail "Can't reach GitHub to look for updates. Nothing was changed."
+    if [ "$FROM" != unknown ] && ! newer "$to" "$FROM"; then
+        echo "PsyNet server $FROM is up to date."
+        return
+    fi
+    if ! git diff --quiet HEAD --; then
+        git status --short --untracked-files=no >&2
+        fail "These files were changed on this server. Put settings in .env, undo the changes, then try again."
+    fi
+
+    echo "PsyNet server $to is available. You have $FROM."
+    echo "What's new: $(notes_url "$to")"
+    if [ "$FROM" != unknown ] && [ "$(major "$to")" != "$(major "$FROM")" ]; then
+        echo "This is a major update. Older game versions may stop working, so read what's new first."
+    fi
+    if [ "$yes" = 0 ]; then
+        read -r -p "Install it now? Online play stops for a few seconds. [y/N] " answer || answer=n
+        case "$answer" in y|Y|yes|Yes) ;; *) echo "Nothing was changed."; return ;; esac
+    fi
+
+    find_docker
+    FROM_COMMIT=$(git rev-parse HEAD) KEPT=() SWITCHED=0
+    git fetch -q --tags origin || fail "The download failed. Nothing was changed."
+    keep_images || fail "Couldn't keep a copy of the current version. Nothing was changed."
+
+    trap go_back INT TERM HUP
+    # Only moves forward, so a rewritten history on GitHub is refused.
+    git merge -q --ff-only "refs/tags/$to" || go_back
+    echo "Building $to. The current server keeps running..."
+    compose build --pull || go_back
+    SWITCHED=1
+    compose up -d --no-build --wait --wait-timeout 90 || go_back
+    python3 scripts/check_psynet.py 127.0.0.1 || go_back
+    trap - INT TERM HUP
+    echo "PsyNet server $to is running."
+}
+
+check() {
+    local now to
+    now=$(installed) to=$(latest 20)
+    [ -n "$to" ] || fail "Can't reach GitHub to look for updates."
+    if [ "$now" = unknown ] || newer "$to" "$now"; then
+        echo "PsyNet server $to is available. You have $now. To install it, run: psynet update"
+        echo "What's new: $(notes_url "$to")"
+    else
+        echo "PsyNet server $now is up to date."
+    fi
+}
+
+# Runs at login, so it must be quick and must never fail loudly.
+login() {
+    [ -t 1 ] || return 0
+    local now to
+    now=$(installed) to=$(latest 3)
+    [ -n "$to" ] || return 0
+    if [ "$now" = unknown ] || newer "$to" "$now"; then
+        echo "PsyNet server $to is available. You have $now. To install it, run: psynet update"
+    fi
+}
+
+login_message() {
+    local file="$HOME/.profile" name
+    # Bash reads only the first of these that exists.
+    for name in .bash_profile .bash_login .profile; do
+        [ -f "$HOME/$name" ] && { file="$HOME/$name"; break; }
+    done
+    case "${1:-}" in on|off) ;; *) usage >&2; exit 2 ;; esac
+    if [ -f "$file" ] && grep -qxF "$MARK_START" "$file"; then
+        grep -qxF "$MARK_END" "$file" || fail "The psynet lines in $file are incomplete. Remove them by hand first."
+        sed -i "/^$MARK_START\$/,/^$MARK_END\$/d" "$file" || fail "Couldn't change $file."
+    fi
+    if [ "$1" = off ]; then
+        echo "The login message is off."
+        return
+    fi
+    local folder; folder=$(printf '%q' "$PWD")
+    printf '%s\nif [ -x %s/psynet ]; then PATH="$PATH":%s; psynet login; fi\n%s\n' \
+        "$MARK_START" "$folder" "$folder" "$MARK_END" >>"$file" || fail "Couldn't change $file."
+    echo "Done. From your next login, you'll see available updates and can run psynet from any folder."
+}
+
+main() {
+    case "${1:-}" in
+        update) shift; update "$@" ;;
+        check) check ;;
+        status) echo "PsyNet server $(installed)"; python3 scripts/psynet_admin.py status ;;
+        login) login ;;
+        login-message) shift; login_message "$@" ;;
+        ""|help|-h|--help) usage ;;
+        *) usage >&2; exit 2 ;;
+    esac
+}
+
+# One line, so Bash has read the whole file before an update replaces it.
+main "$@"; exit $?

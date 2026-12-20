@@ -13,6 +13,10 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 - Limits messages per address, checks every field, and filters names.
 - Runs in Docker as an ordinary user, with a read-only file system and no extra privileges.
 
+## Updates
+
+`psynet update` installs the newest version tag from the GitHub repository this folder was cloned from, over HTTPS, and only when you run it. It refuses a rewritten history. Tags aren't signed, so your server trusts whoever can push to that repository.
+
 ## What It Doesn't Do
 
 - **A game ID isn't a login.** It sorts rooms; it doesn't prove which program sent them. Anyone can write a client that uses a listed ID, so each game must check what it receives.
