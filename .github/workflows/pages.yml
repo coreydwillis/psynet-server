@@ -1,0 +1,106 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['**.md', '_config.yml', '_layouts/**', 'assets/**', 'docs/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Pages
+        if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@v5
+      - name: Build with Jekyll
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./
+          destination: ./_site
+      - name: Rewrite links to excluded repo source files to GitHub URLs
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" _site
+          python3 - <<'PY'
+          import os, posixpath, re
+          from pathlib import Path
+
+          site = Path("_site").resolve()
+          repo_root = Path(".").resolve()
+          repo = os.environ["REPO"]
+          ref = os.environ["REF"]
+          baseurl = "/" + repo.split("/", 1)[1]
+
+          href_re = re.compile(r'(<a\b[^>]*?\bhref=")([^"]+)(")')
+
+          for html_file in site.rglob("*.html"):
+              rel_dir = html_file.parent.relative_to(site).as_posix()
+              rel_dir = "" if rel_dir == "." else rel_dir
+              text = html_file.read_text(encoding="utf-8", errors="replace")
+
+              def repl(m):
+                  pre, href, post = m.groups()
+                  if href.startswith(("http://", "https://", "mailto:", "javascript:", "#")):
+                      return m.group(0)
+                  path_part, sep, frag = href.partition("#")
+                  if not path_part:
+                      return m.group(0)
+                  if path_part.startswith(baseurl + "/"):
+                      site_rel = path_part[len(baseurl) + 1:]
+                  elif path_part.startswith("/"):
+                      return m.group(0)
+                  else:
+                      site_rel = posixpath.normpath(posixpath.join(rel_dir, path_part))
+                  site_rel = site_rel.lstrip("/")
+                  # Check if target exists in _site (file, dir/index.html, or .html)
+                  cand = site / site_rel
+                  if cand.is_file() or (cand.is_dir() and (cand / "index.html").is_file()):
+                      return m.group(0)
+                  # If excluded from _site but present in the git repo, link directly to GitHub
+                  repo_target = repo_root / site_rel
+                  if repo_target.exists():
+                      kind = "tree" if repo_target.is_dir() else "blob"
+                      new_url = f"https://github.com/{repo}/{kind}/{ref}/{site_rel}"
+                      if sep:
+                          new_url += "#" + frag
+                      return pre + new_url + post
+                  return m.group(0)
+
+              updated = href_re.sub(repl, text)
+              if updated != text:
+                  html_file.write_text(updated, encoding="utf-8")
+          PY
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+
+  # Pull requests only check that the site builds.
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
