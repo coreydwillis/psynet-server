@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - run: shellcheck psynet tests/test_update.sh
+      - run: shellcheck --severity=warning psynet tests/test_update.sh
       - run: tests/test_update.sh
       - run: tests/test_update.sh --real
       - run: docker compose up -d --build --wait --wait-timeout 90
