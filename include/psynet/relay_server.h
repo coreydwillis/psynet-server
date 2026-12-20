@@ -76,6 +76,9 @@ public:
         relay_rate_windows_.clear();
         reply_windows_.clear();
         list_proofs_.clear();
+        control_send_window_ = {};
+        control_send_bytes_ = 0;
+        unproven_send_bytes_ = 0;
         return transport_.bind(port);
     }
 
