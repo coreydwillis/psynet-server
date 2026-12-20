@@ -1,0 +1,42 @@
+# Settings come from .env next to this file. See .env.example.
+name: psynet
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  directory:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.server
+    restart: unless-stopped
+    ports:
+      - "27779:27779/udp"
+    environment:
+      PSYNET_NAME: ${PSYNET_NAME:-PsyNet 2 Community}
+      PSYNET_MOTD: ${PSYNET_MOTD:-}
+      PSYNET_GAMES: ${PSYNET_GAMES:-psychonauts, dcote}
+      PSYNET_MAX_ROOMS: ${PSYNET_MAX_ROOMS:-128}
+      PSYNET_REQUIRE_LIST_PROOF: ${PSYNET_REQUIRE_LIST_PROOF:-0}
+      PSYNET_PRIVATE_ONLY: ${PSYNET_PRIVATE_ONLY:-0}
+      PSYNET_BANLIST: /etc/psynet/banned-ips.txt
+      PSYNET_BLOCKLIST: /etc/psynet/blocked-names.txt
+    volumes:
+      - "${PSYNET_ADMIN_DIR:-./admin}:/etc/psynet:ro"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *logging
+  stun:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.stun
+    restart: unless-stopped
+    ports:
+      - "3478:3478/udp"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *logging

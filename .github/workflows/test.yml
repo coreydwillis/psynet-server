@@ -1,0 +1,44 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure --timeout 60
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build --wait --wait-timeout 90
+      - run: python3 scripts/check_psynet.py 127.0.0.1 --game psychonauts --game dcote
+      - run: python3 scripts/psynet_admin.py status
+      - name: Bans and blocked names reach the container
+        run: |
+          python3 scripts/psynet_admin.py ban-ip 203.0.113.42 test
+          python3 scripts/psynet_admin.py block-name examplebadword
+          sleep 12
+          docker compose logs directory | grep "Hot-reloaded IP banlist (1 entries)"
+          docker compose logs directory | grep "Hot-reloaded word blocklist"
+      - name: One game only
+        run: |
+          PSYNET_GAMES=dcote docker compose up -d --wait --wait-timeout 90
+          python3 scripts/check_psynet.py 127.0.0.1 --game dcote
+          ! python3 scripts/check_psynet.py 127.0.0.1 --game psychonauts
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down

@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""PsyNet 2 server administration helper (stdlib-only).
+
+Manages live hot-reloaded IP banlists and username/room blocklists in
+admin/, and shows the live rooms of each game on a server.
+
+Examples:
+    python3 scripts/psynet_admin.py ban-ip 203.0.113.42 "griefing"
+    python3 scripts/psynet_admin.py unban-ip 203.0.113.42
+    python3 scripts/psynet_admin.py block-name badword
+    python3 scripts/psynet_admin.py list
+    python3 scripts/psynet_admin.py status
+    python3 scripts/psynet_admin.py status relay.example.com:27779
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import ipaddress
+import os
+import re
+import stat
+import tempfile
+import socket
+import sys
+from pathlib import Path
+
+DEFAULT_PORT = 27779
+UDP_TIMEOUT_SEC = 2.0
+
+
+def default_admin_dir() -> Path:
+    if directory := os.environ.get("PSYNET_ADMIN_DIR"):
+        return Path(directory).expanduser().resolve()
+    return Path(__file__).resolve().parent.parent / "admin"
+
+
+def write_policy(path: Path, lines: list[str]) -> None:
+    # The container runs as its own user, so it needs read access to these files.
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                     dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            os.chmod(temporary, mode)
+            stream.writelines(line + "\n" for line in lines)
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def parse_ip_line(line: str) -> str:
+    body = line.split("#", 1)[0].strip()
+    if not body:
+        return ""
+    return body.split()[0]
+
+
+def read_lines(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def cmd_ban_ip(admin_dir: Path, ip_raw: str, reason_parts: list[str]) -> int:
+    try:
+        ip = str(ipaddress.ip_address(ip_raw.strip()))
+    except ValueError:
+        print(f"Error: '{ip_raw}' is not a valid IPv4 or IPv6 address.", file=sys.stderr)
+        return 1
+
+    admin_dir.mkdir(parents=True, exist_ok=True)
+    ban_file = admin_dir / "banned-ips.txt"
+    existing = read_lines(ban_file)
+    for line in existing:
+        if parse_ip_line(line) == ip:
+            print(f"IP {ip} is already in {ban_file}.")
+            return 0
+
+    reason = " ".join(" ".join(reason_parts).split())[:160]
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    entry = f"{ip} # {reason} ({stamp})" if reason else f"{ip} # added {stamp}"
+
+    write_policy(ban_file, [*existing, entry])
+
+    print(f"Banned {ip} in {ban_file} (relay hot-reloads within 5 seconds).")
+    return 0
+
+
+def cmd_unban_ip(admin_dir: Path, ip_raw: str) -> int:
+    target = ip_raw.strip()
+    try:
+        target = str(ipaddress.ip_address(target))
+    except ValueError:
+        pass
+
+    ban_file = admin_dir / "banned-ips.txt"
+    if not ban_file.exists():
+        print(f"No banlist file found at {ban_file}.")
+        return 1
+
+    lines = read_lines(ban_file)
+    kept: list[str] = []
+    removed = 0
+    for line in lines:
+        if parse_ip_line(line) == target:
+            removed += 1
+        else:
+            kept.append(line)
+
+    if removed == 0:
+        print(f"IP {target} was not found in {ban_file}.")
+        return 1
+
+    write_policy(ban_file, kept)
+    print(f"Unbanned {target} ({removed} entry removed; relay hot-reloads within 5 seconds).")
+    return 0
+
+
+def cmd_block_name(admin_dir: Path, word_parts: list[str]) -> int:
+    word = " ".join(word_parts).strip()
+    if len(word) < 2 or len(word) > 100 or word.startswith("#") or not word.isprintable():
+        print("Error: enter 2 to 100 printable characters without a leading #.", file=sys.stderr)
+        return 1
+
+    admin_dir.mkdir(parents=True, exist_ok=True)
+    block_file = admin_dir / "blocked-names.txt"
+    existing = read_lines(block_file)
+    lower_existing = {
+        line.strip().lower()
+        for line in existing
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    if word.lower() in lower_existing:
+        print(f"'{word}' is already in {block_file}.")
+        return 0
+
+    write_policy(block_file, [*existing, word])
+
+    print(f"Added '{word}' to {block_file} (relay hot-reloads within 5 seconds).")
+    return 0
+
+
+def cmd_list(admin_dir: Path) -> int:
+    ban_file = admin_dir / "banned-ips.txt"
+    block_file = admin_dir / "blocked-names.txt"
+
+    bans = [line.strip() for line in read_lines(ban_file) if parse_ip_line(line)]
+    blocks = [
+        line.strip()
+        for line in read_lines(block_file)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+    print(f"Banned IPs ({len(bans)}) [{ban_file}]:")
+    if bans:
+        for entry in bans:
+            print(f"  - {entry}")
+    else:
+        print("  (none)")
+
+    print()
+    print(f"Blocked Names ({len(blocks)}) [{block_file}]:")
+    if blocks:
+        for entry in blocks:
+            print(f"  - {entry}")
+    else:
+        print("  (none)")
+    return 0
+
+
+def parse_host_port(target: str) -> tuple[str, int]:
+    if ":" in target and not target.startswith("["):
+        host, port_s = target.rsplit(":", 1)
+        try:
+            port = int(port_s)
+            if 1 <= port <= 65535:
+                return host or "127.0.0.1", port
+        except ValueError:
+            pass
+    return target or "127.0.0.1", DEFAULT_PORT
+
+
+def query_list(sock: socket.socket, command: str) -> list[dict[str, str]]:
+    rooms: list[dict[str, str]] = []
+    sock.send(f"PSYRELAY1|{command}".encode("utf-8"))
+    answered_challenge = False
+    while True:
+        try:
+            data, _ = sock.recvfrom(4096)
+        except socket.timeout:
+            break
+        text = data.decode("utf-8", errors="replace")
+        parts = text.split("|")
+        if len(parts) < 2 or parts[0] != "PSYRELAY1":
+            continue
+        if not answered_challenge and len(parts) == 3 and parts[1] == "LIST_CHALLENGE":
+            if re.fullmatch(r"[0-9]{1,20}-[0-9]{1,20}", parts[2]):
+                sock.send(f"PSYRELAY1|{command}|{parts[2]}".encode("ascii"))
+                answered_challenge = True
+            continue
+        if parts[1] == "LOBBY" and len(parts) >= 12:
+            rooms.append(
+                {
+                    "code": parts[2],
+                    "players": parts[5],
+                    "max_players": parts[6],
+                    "gamemode": parts[7],
+                    "level": parts[8],
+                    "host": parts[9],
+                    "password": "yes" if parts[10] == "1" else "no",
+                    "name": parts[11],
+                    "version": parts[12] if len(parts) > 12 and parts[12] != "0" else "",
+                }
+            )
+        elif parts[1] == "LIST_END":
+            break
+    return rooms
+
+
+def query_games(sock: socket.socket) -> list[list[str]]:
+    """Returns [game, public rooms, all rooms, room limit] for each game, or [] from an older server."""
+    request = "PSYRELAY1|GAMES"
+    for _ in range(2):
+        sock.send(request.encode("ascii"))
+        try:
+            parts = sock.recv(4096).decode("utf-8", errors="replace").split("|")
+        except socket.timeout:
+            break
+        if parts[:2] == ["PSYRELAY1", "GAMES"]:
+            return [fields for entry in parts[2:] if len(fields := entry.split(":")) == 4]
+        if parts[:2] != ["PSYRELAY1", "LIST_CHALLENGE"] or len(parts) != 3:
+            break
+        if not re.fullmatch(r"[0-9]{1,20}-[0-9]{1,20}", parts[2]):
+            break
+        request = f"PSYRELAY1|GAMES|{parts[2]}"
+    return []
+
+
+def format_uptime(sec: int) -> str:
+    days, rem = divmod(max(0, sec), 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    if days:
+        return f"{days}d {hours}h {mins}m {secs}s"
+    if hours:
+        return f"{hours}h {mins}m {secs}s"
+    return f"{mins}m {secs}s"
+
+
+def cmd_status(target: str) -> int:
+    host, port = parse_host_port(target)
+    try:
+        ip = socket.gethostbyname(host)
+    except OSError as exc:
+        print(f"Error: could not resolve '{host}': {exc}", file=sys.stderr)
+        return 1
+
+    addr = (ip, port)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(UDP_TIMEOUT_SEC)
+        sock.connect(addr)
+        sock.send(b"PSYRELAY1|STATS")
+        try:
+            data, _ = sock.recvfrom(4096)
+        except socket.timeout:
+            print(f"Error: no response from {host} ({ip}:{port}).", file=sys.stderr)
+            return 1
+
+        reply = data.decode("utf-8", errors="replace")
+        parts = reply.split("|")
+        if len(parts) < 9 or parts[0] != "PSYRELAY1" or parts[1] != "STATS":
+            print(f"Unexpected STATS reply: {reply}")
+            return 1
+
+        uptime_sec = int(parts[2]) if parts[2].isdigit() else 0
+        public_rooms = parts[3]
+        total_rooms = parts[4]
+        active_routes = parts[5]
+        relayed_pkts = parts[6]
+        max_rooms = parts[7]
+        server_label = parts[8] or "(unnamed)"
+        motd = parts[9] if len(parts) >= 10 else ""
+
+        print(f"Relay: {server_label} ({ip}:{port})")
+        if motd:
+            print(f"MOTD:  {motd}")
+        print(
+            f"Stats: uptime={format_uptime(uptime_sec)} | "
+            f"rooms={public_rooms} public / {total_rooms} total (max {max_rooms}) | "
+            f"relayed_routes={active_routes} | relayed_packets={relayed_pkts}"
+        )
+
+        games = query_games(sock)
+        if not games:
+            print("\nThis server has no game support, so only Psychonauts rooms are shown.")
+        for game, listed, total, limit in games or [["psychonauts", public_rooms, total_rooms, max_rooms]]:
+            print(f"\n{game}: {listed} public / {total} total (max {limit})")
+            for r in query_list(sock, f"LIST3|{game}" if games else "LIST2"):
+                pw = " [PW]" if r["password"] == "yes" else ""
+                version = f" | Version: {r['version']}" if r["version"] else ""
+                print(
+                    f"  - {r['code']} | {r['name']}{pw} | "
+                    f"Host: {r['host']} | {r['players']}/{r['max_players']} | "
+                    f"Mode: {r['gamemode']} | Level: {r['level']}{version}"
+                )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="PsyNet 2 relay server admin helper (stdlib-only)."
+    )
+    parser.add_argument(
+        "--admin-dir",
+        type=Path,
+        default=default_admin_dir(),
+        help="Path to admin banlist/blocklist directory (default: admin).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_ban = sub.add_parser("ban-ip", help="Append an IP address to banned-ips.txt")
+    p_ban.add_argument("ip", help="IPv4 or IPv6 address to ban")
+    p_ban.add_argument("reason", nargs="*", help="Optional reason comment")
+
+    p_unban = sub.add_parser("unban-ip", help="Remove an IP address from banned-ips.txt")
+    p_unban.add_argument("ip", help="IPv4 or IPv6 address to unban")
+
+    p_block = sub.add_parser("block-name", help="Append a word or phrase to blocked-names.txt")
+    p_block.add_argument("word", nargs="+", help="Word or phrase to block in room/host names")
+
+    sub.add_parser("list", help="Show all banned IPs and blocked names")
+
+    p_status = sub.add_parser("status", help="Show live stats and public rooms for each game")
+    p_status.add_argument(
+        "host",
+        nargs="?",
+        default="127.0.0.1",
+        help="Relay host or host:port (default: 127.0.0.1:27779)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "ban-ip":
+        return cmd_ban_ip(args.admin_dir, args.ip, args.reason)
+    if args.command == "unban-ip":
+        return cmd_unban_ip(args.admin_dir, args.ip)
+    if args.command == "block-name":
+        return cmd_block_name(args.admin_dir, args.word)
+    if args.command == "list":
+        return cmd_list(args.admin_dir)
+    if args.command == "status":
+        return cmd_status(args.host)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

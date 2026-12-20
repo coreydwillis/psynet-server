@@ -1,0 +1,6 @@
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends coturn \
+    && rm -rf /var/lib/apt/lists/*
+USER turnserver
+# Address discovery only. Relayed game traffic goes through psynet_server.
+ENTRYPOINT ["turnserver","-n","--stun-only","--no-cli","--no-tls","--no-dtls","--no-tcp","--no-multicast-peers","--pidfile=/tmp/stun.pid","--log-file=stdout","--listening-ip=0.0.0.0","--listening-port=3478"]

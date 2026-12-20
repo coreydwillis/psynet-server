@@ -1,0 +1,20 @@
+# Security
+
+## Report a Problem
+
+Please don't open a public issue. Use **Security > Advisories > Report a vulnerability** on this repository.
+
+## What the Server Does
+
+- Accepts only the games in `PSYNET_GAMES`, and limits the rooms of each game, each address and the whole server.
+- Lets only the address that created a room change or remove it. A room can't move to another game.
+- Never puts a host's address in a PsyNet 2 room list.
+- Sends a `LIST3` or `GAMES` answer only after the asker proves it can receive at its address. It also caps how much the directory sends per second, so it's a poor tool for flooding others.
+- Limits messages per address, checks every field, and filters names.
+- Runs in Docker as an ordinary user, with a read-only file system and no extra privileges.
+
+## What It Doesn't Do
+
+- **A game ID isn't a login.** It sorts rooms; it doesn't prove which program sent them. Anyone can write a client that uses a listed ID, so each game must check what it receives.
+- **Unlisted rooms aren't locked.** Anyone with the room code can try to join. Games need a password for private rooms.
+- **The operator sees some data.** Room details and player addresses are visible to whoever runs the server. Game traffic is encrypted by the games, but players trust the server to deliver the right host key.

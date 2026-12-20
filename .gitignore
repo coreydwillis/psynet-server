@@ -1,0 +1,8 @@
+build/
+build-*/
+__pycache__/
+
+# Server settings and moderation lists can hold player addresses and private notes.
+/.env
+/admin/*
+!/admin/.gitkeep

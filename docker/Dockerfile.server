@@ -1,0 +1,17 @@
+FROM debian:bookworm-slim AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends g++ \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY include/ ./include/
+COPY src/ ./src/
+RUN g++ -O2 -std=c++20 -Wall -Wextra -Iinclude src/main.cpp src/udp_transport.cpp -o /psynet_server \
+    && strip /psynet_server
+
+FROM debian:bookworm-slim
+RUN useradd --system --no-create-home --shell /usr/sbin/nologin psynet
+COPY --from=builder /psynet_server /usr/local/bin/psynet_server
+USER psynet
+EXPOSE 27779/udp
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD ["/usr/local/bin/psynet_server", "--health-check"]
+ENTRYPOINT ["/usr/local/bin/psynet_server"]
