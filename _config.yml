@@ -23,8 +23,8 @@ nav:
     links:
       - name: "Protocol"
         url: "/docs/protocol.html"
-      - name: "README"
-        url: "/README.html"
+      - name: "Releases"
+        url: "https://github.com/coreydwillis/psynet-server/releases"
   - heading: "Games That Use It"
     links:
       - name: "psycoopdx"

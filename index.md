@@ -13,7 +13,7 @@ description: "A small server that lets players host and find online games withou
   </div>
   <p class="hero-lead">Lets players host and find online games without port forwarding. One server can list rooms for several games, and each game sees only its own.</p>
   <div class="hero-actions">
-    <a class="btn btn-primary" href="{{ '#set-up-a-server' | relative_url }}">Set Up a Server</a>
+    <a class="btn btn-primary" href="#set-up-a-server">Set Up a Server</a>
     <a class="btn btn-secondary" href="{{ '/docs/admin-guide.html' | relative_url }}">Run &amp; Moderate</a>
     <a class="btn btn-secondary" href="{{ '/docs/protocol.html' | relative_url }}">Protocol</a>
   </div>
