@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if page.url == '/' %}{{ site.title }}{% else %}{% if page.title %}{{ page.title }} | {% endif %}{{ site.title }}{% endif %}</title>
+  <meta name="description" content="{{ page.description | default: site.description | escape }}">
+  <meta property="og:title" content="{{ page.title | default: site.title | escape }}">
+  <meta property="og:description" content="{{ page.description | default: site.description | escape }}">
+  <meta property="og:image" content="{{ site.social_image | absolute_url }}">
+  <meta property="og:url" content="{{ page.url | absolute_url }}">
+  <link rel="icon" href="{{ site.icon | relative_url }}">
+  <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}">
+  <script>
+    (function () {
+      var saved = localStorage.getItem('site-theme');
+      if (saved === 'dark' || saved === 'light') {
+        document.documentElement.setAttribute('data-theme', saved);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button class="menu-toggle" id="menuToggle" type="button" aria-label="Toggle navigation">Menu</button>
+        <a class="brand" href="{{ '/' | relative_url }}">
+          <img class="brand-icon" src="{{ site.icon | relative_url }}" alt="">
+          <span>{{ site.title }}</span>
+        </a>
+      </div>
+      <div class="topbar-right">
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle color theme">Theme</button>
+        <a class="gh-link" href="{{ site.releases_url }}">{{ site.releases_label | default: 'Download' }}</a>
+        <a class="gh-link" href="{{ site.repo_url }}">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav>
+        {% for group in site.nav %}
+        <div class="nav-group">
+          <div class="nav-heading">{{ group.heading }}</div>
+          {% for link in group.links %}
+          {% assign external = link.url | slice: 0, 4 %}
+          {% if external == 'http' %}
+          <a class="nav-link" href="{{ link.url }}">{{ link.name }}</a>
+          {% else %}
+          <a class="nav-link{% if page.url == link.url %} active{% endif %}" href="{{ link.url | relative_url }}">{{ link.name }}</a>
+          {% endif %}
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </nav>
+    </aside>
+
+    <main class="content">
+      <article class="markdown-body">
+        {{ content }}
+      </article>
+      <footer class="site-footer">
+        <p>{{ site.footer }} &middot; <a href="{{ site.repo_url }}">GitHub</a> &middot; <a href="{{ site.repo_url }}/issues">Report a Problem</a></p>
+      </footer>
+    </main>
+  </div>
+
+  <script src="{{ '/assets/js/site.js' | relative_url }}"></script>
+</body>
+</html>
