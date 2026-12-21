@@ -1,0 +1,71 @@
+title: "PsyNet Server"
+description: "A small server that lets players host and find online games without port forwarding. One server can list rooms for several games."
+url: "https://coreydwillis.github.io"
+baseurl: "/psynet-server"
+repo_url: "https://github.com/coreydwillis/psynet-server"
+releases_url: "https://github.com/coreydwillis/psynet-server/releases/latest"
+releases_label: "Releases"
+icon: "/assets/icon.svg"
+social_image: "/assets/icon.svg"
+footer: "PsyNet Server is MIT licensed"
+
+# Sidebar links, in order.
+nav:
+  - heading: "Run a Server"
+    links:
+      - name: "Home"
+        url: "/"
+      - name: "Run &amp; Moderate"
+        url: "/docs/admin-guide.html"
+      - name: "Security"
+        url: "/SECURITY.html"
+  - heading: "Build a Client"
+    links:
+      - name: "Protocol"
+        url: "/docs/protocol.html"
+      - name: "Releases"
+        url: "https://github.com/coreydwillis/psynet-server/releases"
+  - heading: "Games That Use It"
+    links:
+      - name: "psycoopdx"
+        url: "https://coreydwillis.github.io/psycoopdx/"
+      - name: "Dark Corners of the Earth Launcher"
+        url: "https://coreydwillis.github.io/DCotE-Launcher/"
+
+markdown: kramdown
+kramdown:
+  input: GFM
+  syntax_highlighter: rouge
+
+plugins:
+  - jekyll-relative-links
+  - jekyll-titles-from-headings
+
+relative_links:
+  enabled: true
+  collections: true
+
+titles_from_headings:
+  enabled: true
+  strip_title: false
+  collections: true
+
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
+
+# Links to these go to the file on GitHub instead.
+exclude:
+  - admin/
+  - deploy/
+  - docker/
+  - include/
+  - scripts/
+  - src/
+  - tests/
+  - .github/
+  - CMakeLists.txt
+  - compose.yaml
+  - psynet
