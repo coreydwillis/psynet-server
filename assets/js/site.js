@@ -11,13 +11,22 @@
 
   var themeBtn = document.getElementById('themeToggle');
   if (themeBtn) {
-    themeBtn.addEventListener('click', function () {
-      var root = document.documentElement;
+    var root = document.documentElement;
+    var isDark = function () {
       var current = root.getAttribute('data-theme');
-      var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-      var next = current ? (current === 'dark' ? 'light' : 'dark') : (prefersDark ? 'light' : 'dark');
+      if (current) return current === 'dark';
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    };
+    // Says what the button will do, so screen readers know which theme is on.
+    var label = function () {
+      themeBtn.setAttribute('aria-label', isDark() ? 'Switch to light theme' : 'Switch to dark theme');
+    };
+    label();
+    themeBtn.addEventListener('click', function () {
+      var next = isDark() ? 'light' : 'dark';
       root.setAttribute('data-theme', next);
       localStorage.setItem('site-theme', next);
+      label();
     });
   }
 
