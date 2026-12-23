@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(psynet_server VERSION 2.2.0 LANGUAGES CXX)
+project(psynet_server VERSION 2.3.0 LANGUAGES CXX)
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(PSYNET_TOP_LEVEL ON)

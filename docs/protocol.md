@@ -60,6 +60,25 @@ There's one `LOBBY` message per room, up to 64. The address and port are placeho
 
 Treat everything in a `LOBBY` message as untrusted text. Show rooms with another `version` as unavailable.
 
+The host can also send `PSYRELAY1|HOST_PING|<code>|<ms>`, with how long the server takes to answer it (1 to 5000). The room's `LOBBY` message then ends with `|<ms>`. Add the browser's own time to the server for an estimate of the ping to that room. There's no answer.
+
+## Players in the Menu
+
+Shows players who are in a game's main menu to each other. Send this from one socket, about 4 times a second:
+
+```text
+client  PSYRELAY1|MENU|<game>|<version>|<name>|<state>
+server  PSYRELAY1|LIST_CHALLENGE|<token>
+client  PSYRELAY1|MENU|<game>|<version>|<name>|<state>|<token>
+server  PSYRELAY1|MENU[|<id>|<name>|<state>]...
+```
+
+Only the first message needs the token. Each later one is answered with up to 6 others: the newest ones with the same game and `version`. `id` stays the same while that player is there.
+
+`state` is up to the game, such as a character and a position: up to 96 of `A-Z`, `a-z`, `0-9` and `,.-_:`. Leave it empty to see others without being shown. Names the filter refuses aren't shown.
+
+Send `PSYRELAY1|MENU_LEAVE` when leaving the menu. A player who stops sending disappears after 5 seconds. One address can have 4 players, and the server holds 256. Nothing is stored after they leave. A server that only has private rooms doesn't answer.
+
 ## Other Commands
 
 | Command | Answer |

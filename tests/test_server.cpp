@@ -244,6 +244,65 @@ void test_relay_limits() {
     CHECK(delivered >= 2 && delivered < 8);
 }
 
+void test_host_ping() {
+    RelayServer server;
+    CHECK(server.start(0));
+    Peer host(server), other(server), browser(server);
+    CHECK(host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
+    const auto row = [&] { return browser.list("PSYRELAY1|LIST3|psychonauts")["CAMP-1"]; };
+    for (const char* bad : {"0", "-4", "5001", "12x", ""}) CHECK(host.ask(std::string("PSYRELAY1|HOST_PING|CAMP-1|") + bad).empty());
+    CHECK(other.ask("PSYRELAY1|HOST_PING|CAMP-1|42").empty()); // only the host can say
+    CHECK(row().ends_with("|My room|7"));
+    CHECK(host.ask("PSYRELAY1|HOST_PING|CAMP-1|42").empty());
+    CHECK(row().ends_with("|My room|7|42"));
+    CHECK(host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1"))); // kept by a refresh
+    CHECK(row().ends_with("|My room|7|42"));
+}
+
+void test_menu_players() {
+    RelayServer server;
+    server.set_control_rate_limit(100000);
+    set_games(server, "psychonauts, dcote");
+    server.load_blocklist_text("badword");
+    CHECK(server.start(0));
+    const auto menu = [](const std::string& name, const std::string& state, const std::string& game = "psychonauts",
+                         const std::string& version = "7") {
+        return "PSYRELAY1|MENU|" + game + "|" + version + "|" + name + "|" + state;
+    };
+    const auto enter = [&](Peer& p, const std::string& text) {
+        const std::string reply = p.ask(text);
+        CHECK(reply.starts_with(kChallenge)); // nothing about others before the address is proven
+        return p.ask(text + "|" + reply.substr(kChallenge.size()));
+    };
+    const auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(110)); };
+
+    Peer raz(server), lili(server), watcher(server), old(server);
+    CHECK(enter(raz, menu("Raz", "raz,1,2,3")) == "PSYRELAY1|MENU");
+    const std::string seen = enter(lili, menu("Lili", "lili,4,5,6"));
+    CHECK(seen.starts_with("PSYRELAY1|MENU|") && seen.ends_with("|Raz|raz,1,2,3"));
+    CHECK(enter(watcher, menu("Watcher", "")).ends_with("|Raz|raz,1,2,3"));
+    CHECK(enter(old, menu("Old", "raz,0,0,0", "psychonauts", "6")) == "PSYRELAY1|MENU"); // another version
+    settle();
+    const std::string mine = raz.ask(menu("Raz", "raz,7,8,9"));
+    CHECK(mine.ends_with("|Lili|lili,4,5,6") && !has(mine, "Watcher") && !has(mine, "Old"));
+    CHECK(raz.ask(menu("Raz", "raz,7,8,9")).empty()); // no more than ten answers a second
+
+    settle();
+    lili.ask("PSYRELAY1|MENU_LEAVE");
+    CHECK(raz.ask(menu("Raz", "raz,7,8,9")) == "PSYRELAY1|MENU");
+    settle();
+    for (const char* bad : {"a b", "a;b", "a'b"}) CHECK(raz.ask(menu("Raz", bad)).empty());
+    CHECK(raz.ask(menu("Raz", std::string(97, 'a'))).empty());
+    CHECK(raz.ask(menu("Raz", "a", "other")).starts_with("PSYRELAY1|UNSUPPORTED_GAME"));
+    raz.ask(menu("badword", "raz,7,8,9"));                 // a blocked name isn't shown to anyone
+    CHECK(watcher.ask(menu("Watcher", "")) == "PSYRELAY1|MENU");
+    CHECK(server.menu_player_count() == 3);
+    Peer fourth(server), fifth(server);
+    enter(fourth, menu("Four", "raz,0,0,0"));
+    CHECK(fifth.ask(menu("Five", "raz,0,0,0") + "|" + fifth.ask(menu("Five", "raz,0,0,0")).substr(kChallenge.size())).empty());
+    CHECK(server.menu_player_count() == RelayServer::kMaxMenuPlayersPerIp);
+}
+
 } // namespace
 
 int main() {
@@ -255,5 +314,7 @@ int main() {
     test_ownership_bans_and_rate();
     test_relay_routes();
     test_relay_limits();
+    test_host_ping();
+    test_menu_players();
     std::cout << "All server tests passed\n";
 }

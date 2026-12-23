@@ -48,6 +48,20 @@ struct RelayRoom {
     std::chrono::steady_clock::time_point last_heartbeat{};
     std::chrono::steady_clock::time_point relay_window{};
     std::size_t relay_window_bytes = 0;
+    unsigned host_ping_ms = 0; // host to this server, as the host measured it. 0 when it hasn't said
+};
+
+// Someone in a game's main menu who other players there can see. `state` is the game's own text,
+// such as a position, and the server only passes it on.
+struct MenuPlayer {
+    std::string id;
+    std::string game;
+    std::uint32_t version = 0;
+    std::string name;
+    std::string state; // empty for someone who only watches
+    std::uint64_t joined = 0;
+    std::chrono::steady_clock::time_point last_seen{};
+    std::chrono::steady_clock::time_point last_reply{};
 };
 
 class RelayServer {
@@ -61,6 +75,11 @@ public:
     static constexpr std::size_t kMaxReplyBytesPerIp = 16 * 1024; // per second
     static constexpr std::size_t kDefaultRelayRoomBytesPerSec = 2 * 1024 * 1024;
     static constexpr std::size_t kMaxListResults = 64;
+    static constexpr std::size_t kMaxMenuPlayers = 256;
+    static constexpr std::size_t kMaxMenuPlayersPerIp = 4;
+    static constexpr std::size_t kMenuPlayersShown = 6;
+    static constexpr std::size_t kMaxMenuState = 96;
+    static constexpr std::size_t kMenuBytesPerSec = 96 * 1024; // apart from the directory's own budget
     static constexpr std::size_t kDefaultControlRatePerSec = 40;
     static constexpr std::size_t kDefaultRelayRatePerSec = 400;
     static constexpr std::size_t kMaxControlPacketBytes = 512;
@@ -85,6 +104,7 @@ public:
     void stop() {
         transport_.close();
         rooms_.clear();
+        menu_.clear();
         ip_rate_windows_.clear();
         relay_rate_windows_.clear();
         reply_windows_.clear();
@@ -93,6 +113,7 @@ public:
 
     std::uint16_t local_port() const { return transport_.local_port(); }
     std::size_t active_room_count() const { return rooms_.size(); }
+    std::size_t menu_player_count() const { return menu_.size(); }
     std::uint64_t relayed_packet_count() const { return relayed_packets_; }
     std::uint64_t rate_limited_drop_count() const { return rate_limited_drops_; }
     std::uint64_t relay_rate_limited_drop_count() const { return relay_rate_limited_drops_; }
@@ -636,6 +657,24 @@ private:
             return;
         }
 
+        // How far the host is from this server, so a list can add the browser's own distance. A separate
+        // command, because older servers refuse a REGISTER3 with another field.
+        if (cmd == "HOST_PING" && parts.size() == 4) {
+            unsigned ms = 0;
+            const auto result = std::from_chars(parts[3].data(), parts[3].data() + parts[3].size(), ms);
+            const auto it = rooms_.find(parts[2]);
+            if (result.ec == std::errc{} && result.ptr == parts[3].data() + parts[3].size() && ms >= 1 && ms <= 5000 &&
+                it != rooms_.end() && it->second.host_endpoint == dgram.from) {
+                it->second.host_ping_ms = ms;
+            }
+            return;
+        }
+
+        if (cmd == "MENU" || cmd == "MENU_LEAVE") {
+            handle_menu(dgram.from, parts);
+            return;
+        }
+
         if (cmd == "PING") {
             if (parts.size() != 3 || !is_valid_game_id(parts[2])) return;
             const std::string& game = parts[2];
@@ -711,6 +750,7 @@ private:
                     << static_cast<unsigned>(room.max_players) << "|"
                     << room.gamemode << "|" << room.host_level << "|" << room.host_name << "|"
                     << (room.has_password ? "1" : "0") << "|" << room.server_name << "|" << room.version;
+                if (room.host_ping_ms) oss << "|" << room.host_ping_ms;
                 send_text(transport_, dgram.from, oss.str(), true);
                 ++sent;
             }
@@ -718,8 +758,71 @@ private:
         }
     }
 
+    // MENU|game|version|name|state[|token], a few times a second. The first one is answered with a
+    // challenge, so a spoofed address never gets other players' positions sent to it.
+    void handle_menu(const Endpoint& from, const std::vector<std::string>& parts) {
+        const std::string key = from.ip + ":" + std::to_string(from.port);
+        if (parts[1] == "MENU_LEAVE") {
+            menu_.erase(key);
+            return;
+        }
+        std::uint32_t version = 0;
+        if (private_only_ || parts.size() < 6 || !is_valid_game_id(parts[2]) || !read_version(parts[3], version) ||
+            !valid_public_name(parts[4], 32) || !valid_menu_state(parts[5])) return;
+        if (!serves(parts[2])) {
+            send_text(transport_, from, "PSYRELAY1|UNSUPPORTED_GAME|" + parts[2]);
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        auto it = menu_.find(key);
+        if (it == menu_.end()) {
+            if (!allow_listing(from, parts, 6)) return;
+            const auto from_ip = std::count_if(menu_.begin(), menu_.end(), [&](const auto& entry) {
+                return entry.first.compare(0, from.ip.size() + 1, from.ip + ":") == 0;
+            });
+            if (menu_.size() >= kMaxMenuPlayers || static_cast<std::size_t>(from_ip) >= kMaxMenuPlayersPerIp) return;
+            it = menu_.emplace(key, MenuPlayer{}).first;
+            it->second.joined = ++menu_joins_;
+            it->second.id = std::to_string(random_());
+        }
+        MenuPlayer& me = it->second;
+        me.game = parts[2];
+        me.version = version;
+        me.name = sanitize_field(parts[4], 32);
+        me.state = content_filter_.contains_blocked(me.name) ? std::string() : parts[5];
+        me.last_seen = now;
+        if (now - me.last_reply < std::chrono::milliseconds(100)) return;
+        me.last_reply = now;
+
+        std::vector<const MenuPlayer*> others;
+        for (const auto& [_, p] : menu_) {
+            if (&p != &me && !p.state.empty() && p.game == me.game && p.version == me.version) others.push_back(&p);
+        }
+        // The newest, so the same ones stay until someone new arrives
+        std::sort(others.begin(), others.end(), [](const MenuPlayer* a, const MenuPlayer* b) { return a->joined > b->joined; });
+        if (others.size() > kMenuPlayersShown) others.resize(kMenuPlayersShown);
+        std::string reply = "PSYRELAY1|MENU";
+        for (const MenuPlayer* p : others) reply += "|" + p->id + "|" + p->name + "|" + p->state;
+        if (now - menu_window_ >= std::chrono::seconds(1)) {
+            menu_window_ = now;
+            menu_window_bytes_ = 0;
+        }
+        const std::size_t cost = reply.size() + 28; // with the IPv4 and UDP headers
+        if (cost > kMenuBytesPerSec - std::min(menu_window_bytes_, kMenuBytesPerSec)) return;
+        menu_window_bytes_ += cost;
+        transport_.send_to(from, {reply.begin(), reply.end()});
+    }
+
+    static bool valid_menu_state(const std::string& state) {
+        return state.size() <= kMaxMenuState && std::all_of(state.begin(), state.end(), [](unsigned char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                   c == ',' || c == '.' || c == '-' || c == '_' || c == ':';
+        });
+    }
+
     void evict_stale_rooms() {
         const auto now = std::chrono::steady_clock::now();
+        std::erase_if(menu_, [now](const auto& entry) { return now - entry.second.last_seen > std::chrono::seconds(5); });
         for (auto it = rooms_.begin(); it != rooms_.end();) {
             const float age = std::chrono::duration<float>(now - it->second.last_heartbeat).count();
             if (age > room_ttl_sec_) {
@@ -817,6 +920,10 @@ private:
     }
 
     UdpTransport transport_;
+    std::unordered_map<std::string, MenuPlayer> menu_; // by address and port
+    std::uint64_t menu_joins_ = 0;
+    std::chrono::steady_clock::time_point menu_window_{};
+    std::size_t menu_window_bytes_ = 0;
     std::unordered_map<std::string, RelayRoom> rooms_;
     std::unordered_map<std::string, IpRateWindow> ip_rate_windows_;
     std::unordered_map<std::string, IpRateWindow> relay_rate_windows_;
