@@ -76,4 +76,4 @@ Treat everything in a `LOBBY` message as untrusted text. Show rooms with another
 
 The relay doesn't read the payload. The player picks a random connection ID and sends `Q` with no payload to open a route. The host can send `K` and `D`, and the player can send `R` and `D`. Each route reaches one player. It closes after 30 seconds without a frame from that player, and a room holds 32, with at most 4 from one address. A room's relayed traffic is capped (2 MiB a second by default), and frames over the cap are dropped. The payload can be up to 2048 bytes. If the code doesn't exist, the answer to `Q` is `PSYRELAY1|NOTFOUND|<code>`.
 
-psycoopdx's [`psynet.cpp`](https://github.com/coreydwillis/psycoopdx/blob/main/src/net/psynet.cpp) is a working client, with encryption and the switch to a direct connection.
+Brain Tumbler's [`psynet.cpp`](https://github.com/coreydwillis/brain-tumbler/blob/main/src/net/psynet.cpp) is a working client, with encryption and the switch to a direct connection.

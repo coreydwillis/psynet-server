@@ -28,7 +28,7 @@ description: "A small server that lets players host and find online games withou
 | Relay | Passes encrypted game traffic when two players can't connect directly | UDP 27779 |
 | STUN | Tells players their public address, so most can connect directly | UDP 3478 |
 
-It's used by [psycoopdx](https://coreydwillis.github.io/psycoopdx/). Support in the [Dark Corners of the Earth Launcher](https://coreydwillis.github.io/DCotE-Launcher/) is being built. You don't need a server of your own to play, because psycoopdx uses a community server by default.
+It's used by [Brain Tumbler](https://coreydwillis.github.io/brain-tumbler/). Support in the [Dark Corners of the Earth Launcher](https://coreydwillis.github.io/DCotE-Launcher/) is being built. You don't need a server of your own to play, because Brain Tumbler uses a community server by default.
 
 ## Set Up a Server
 
