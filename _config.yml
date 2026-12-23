@@ -27,8 +27,8 @@ nav:
         url: "https://github.com/coreydwillis/psynet-server/releases"
   - heading: "Games That Use It"
     links:
-      - name: "psycoopdx"
-        url: "https://coreydwillis.github.io/psycoopdx/"
+      - name: "Brain Tumbler"
+        url: "https://coreydwillis.github.io/brain-tumbler/"
       - name: "Dark Corners of the Earth Launcher"
         url: "https://coreydwillis.github.io/DCotE-Launcher/"
 
