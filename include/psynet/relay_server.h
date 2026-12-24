@@ -511,8 +511,8 @@ private:
             auto route = routes.find(id);
             if (route == routes.end() || !(route->second.endpoint == d.from)) return;
             if (!request && p[4] != 'R' && p[4] != 'D') return;
+            route->second.last_seen = now; // still here, even when the room is over its budget
             if (!take_room_relay_budget(room, p.size())) return;
-            route->second.last_seen = now;
             transport_.send_to(room.host_endpoint, p);
         }
         ++relayed_packets_;
