@@ -228,11 +228,27 @@ void test_relay_limits() {
     Peer host(server), flooder(server);
     CHECK(host.ask(register3("CAMP-9", "psychonauts")).starts_with(registered("CAMP-9")));
     int opened = 0;
-    for (char c = 'a'; c < 'a' + 6; ++c) {
-        flooder.send("PSY2Q" + std::string("\x06") + "CAMP-9" + std::string(16, c));
+    const auto open_route = [&](char c) { flooder.send("PSY2Q" + std::string("\x06") + "CAMP-9" + std::string(16, c)); };
+    for (char c = 'a'; c < 'a' + 10; ++c) {
+        open_route(c);
         if (!host.receive().empty()) ++opened;
+        else CHECK(flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
     }
     CHECK(opened == static_cast<int>(RelayServer::kMaxRoutesPerIpPerRoom));
+
+    // A player who has gone quiet makes room for the next one, and the others keep their place.
+    server.set_route_quiet_time(std::chrono::milliseconds(150));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    for (char c = 'a'; c < 'a' + 7; ++c) {
+        open_route(c);
+        CHECK(!host.receive().empty());
+    }
+    open_route('z');
+    CHECK(host.receive().ends_with(std::string(16, 'z')));
+    open_route('y');
+    CHECK(host.receive().empty() && flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
+    open_route('h'); // the quiet one lost its place
+    CHECK(host.receive().empty() && flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
 
     const std::string route = std::string("\x06") + "CAMP-9" + std::string(16, 'a');
     const std::string payload(1000, 'x');
