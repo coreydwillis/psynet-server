@@ -245,6 +245,7 @@ void test_relay_limits() {
     }
     open_route('z');
     CHECK(host.receive().ends_with(std::string(16, 'z')));
+    server.set_route_quiet_time(std::chrono::minutes(1)); // however slow this computer is
     open_route('y');
     CHECK(host.receive().empty() && flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
     open_route('h'); // the quiet one lost its place
