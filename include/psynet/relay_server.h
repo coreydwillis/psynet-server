@@ -70,7 +70,8 @@ public:
     static constexpr std::size_t kMaxRooms = 256;
     static constexpr std::size_t kMaxRoomsPerIp = 8;
     static constexpr std::size_t kMaxRoomsPerSubnet = 32; // per IPv4 /24
-    static constexpr std::size_t kMaxRoutesPerIpPerRoom = 4;
+    static constexpr std::size_t kMaxRoutesPerIpPerRoom = 8;
+    static constexpr std::size_t kMaxRoutesPerRoom = 32;
     static constexpr std::size_t kMaxTrackedIps = 4096;
     static constexpr std::size_t kMaxReplyBytesPerIp = 16 * 1024; // per second
     static constexpr std::size_t kDefaultRelayRoomBytesPerSec = 2 * 1024 * 1024;
@@ -120,6 +121,7 @@ public:
     std::uint64_t oversized_drop_count() const { return oversized_drops_; }
 
     void set_room_ttl_seconds(float ttl_sec) { room_ttl_sec_ = ttl_sec; }
+    void set_route_quiet_time(std::chrono::milliseconds time) { route_quiet_ = time; }
     void set_control_rate_limit(std::size_t max_per_sec) {
         max_control_per_sec_ = std::max<std::size_t>(1, max_per_sec);
     }
@@ -486,19 +488,31 @@ private:
             if (route == routes.end() || !take_room_relay_budget(room, p.size())) return;
             transport_.send_to(route->second.endpoint, p);
         } else {
-            if (request && !routes.count(id) && routes.size() < 32) {
+            if (request && !routes.count(id)) {
                 // One address can hold only a few of a room's join slots, so it can't fill them all.
-                const auto from_ip = std::count_if(routes.begin(), routes.end(), [&](const auto& r) {
-                    return r.second.endpoint.ip == d.from.ip;
-                });
-                if (static_cast<std::size_t>(from_ip) < kMaxRoutesPerIpPerRoom)
-                    routes.emplace(id, RelayClientEntry{d.from, now});
+                std::size_t from_ip = 0;
+                auto quietest = routes.end();
+                for (auto r = routes.begin(); r != routes.end(); ++r) {
+                    if (r->second.endpoint.ip != d.from.ip) continue;
+                    ++from_ip;
+                    if (quietest == routes.end() || r->second.last_seen < quietest->second.last_seen) quietest = r;
+                }
+                // Someone who left or lost their connection makes room for the next player there.
+                if (from_ip >= kMaxRoutesPerIpPerRoom && now - quietest->second.last_seen > route_quiet_) {
+                    routes.erase(quietest);
+                    --from_ip;
+                }
+                if (from_ip >= kMaxRoutesPerIpPerRoom || routes.size() >= kMaxRoutesPerRoom) {
+                    send_text(transport_, d.from, "PSYRELAY1|ROOM_BUSY|" + code);
+                    return;
+                }
+                routes.emplace(id, RelayClientEntry{d.from, now});
             }
             auto route = routes.find(id);
             if (route == routes.end() || !(route->second.endpoint == d.from)) return;
             if (!request && p[4] != 'R' && p[4] != 'D') return;
+            route->second.last_seen = now; // still here, even when the room is over its budget
             if (!take_room_relay_budget(room, p.size())) return;
-            route->second.last_seen = now;
             transport_.send_to(room.host_endpoint, p);
         }
         ++relayed_packets_;
@@ -948,6 +962,7 @@ private:
     std::size_t unproven_send_bytes_ = 0;
     std::size_t relay_room_bytes_per_sec_ = kDefaultRelayRoomBytesPerSec;
     std::size_t max_rooms_ = kMaxRooms;
+    std::chrono::milliseconds route_quiet_{12000}; // games send something every 5 seconds
     std::size_t max_control_per_sec_ = kDefaultControlRatePerSec;
     std::size_t max_relay_per_sec_ = kDefaultRelayRatePerSec;
     float room_ttl_sec_ = 30.0f;
