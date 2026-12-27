@@ -70,9 +70,9 @@ def read_lines(path: Path) -> list[str]:
 
 def cmd_ban_ip(admin_dir: Path, ip_raw: str, reason_parts: list[str]) -> int:
     try:
-        ip = str(ipaddress.ip_address(ip_raw.strip()))
+        ip = str(ipaddress.IPv4Address(ip_raw.strip()))
     except ValueError:
-        print(f"Error: '{ip_raw}' is not a valid IPv4 or IPv6 address.", file=sys.stderr)
+        print(f"Error: '{ip_raw}' is not a valid IPv4 address (server is IPv4-only).", file=sys.stderr)
         return 1
 
     admin_dir.mkdir(parents=True, exist_ok=True)
