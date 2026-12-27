@@ -16,7 +16,7 @@ Change these before you give a build to anyone:
 
 1. **The server address:** use your own server. A copy keeps using the original's until you change it.
 2. **The game ID:** pick a new one if your version is a different game, or can't play with the original. Rooms with another ID never show up in the original's list.
-3. **The protocol number:** if it's still the same game but you changed what players send each other, use a new ID. Don't just raise the number, because the original will use that number one day too.
+3. **The protocol number:** raise it every time you change what players send each other, so that only matching versions play together. With the original's ID that isn't enough, because the original will use that number one day too. So a version with other messages needs its own ID, and can start its numbers at 1.
 4. **Where it looks for updates:** otherwise your players get offered the original.
 5. **The name, the icon and the Discord application:** so players and Discord can tell the two apart.
 
