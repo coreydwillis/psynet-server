@@ -1,12 +1,14 @@
 #include "psynet/relay_server.h"
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -30,13 +32,34 @@ const char* setting(const std::string& name) {
     return value && *value ? value : nullptr;
 }
 
+template <typename T>
+bool parse_uint_range(std::string_view input, T min_val, T max_val, T& out) {
+    std::uint64_t parsed = 0;
+    const auto res = std::from_chars(input.data(), input.data() + input.size(), parsed);
+    if (res.ec != std::errc{} || res.ptr != input.data() + input.size()) return false;
+    if (parsed < static_cast<std::uint64_t>(min_val) || parsed > static_cast<std::uint64_t>(max_val)) return false;
+    out = static_cast<T>(parsed);
+    return true;
+}
+
+bool parse_bool_flag(std::string_view input, bool& out) {
+    if (input == "1" || input == "true" || input == "yes") {
+        out = true;
+        return true;
+    }
+    if (input == "0" || input == "false" || input == "no") {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     std::uint16_t port = psynet::RelayServer::kDefaultPort;
     std::string blocklist_path;
-    const char* privacy = setting("PRIVATE_ONLY");
-    bool private_only = privacy && std::string(privacy) == "1";
+    bool private_only = false;
     std::string banlist_path;
     std::string server_name;
     std::string motd;
@@ -46,11 +69,17 @@ int main(int argc, char** argv) {
     bool run_health_check = false;
     std::string health_check_target;
     std::size_t max_rooms = psynet::RelayServer::kMaxRooms;
+    std::size_t relay_room_kbps = 0;
+    std::size_t relay_rate_limit = 0;
 
     // Precedence: --config defaults < environment variables < CLI flags
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if ((arg == "--config" || arg == "-c") && i + 1 < argc) {
+        if (arg == "--config" || arg == "-c") {
+            if (i + 1 >= argc) {
+                std::cerr << "[psynet] Missing value for " << arg << "\n";
+                return 1;
+            }
             config_path = argv[++i];
         }
     }
@@ -72,8 +101,10 @@ int main(int argc, char** argv) {
             const std::string k = trim_str(line.substr(0, eq));
             const std::string v = trim_str(line.substr(eq + 1));
             if (k == "port") {
-                const int parsed = std::atoi(v.c_str());
-                if (parsed >= 1 && parsed <= 65535) port = static_cast<std::uint16_t>(parsed);
+                if (!parse_uint_range<std::uint16_t>(v, 1, 65535, port)) {
+                    std::cerr << "[psynet] Invalid port in config: '" << v << "' (expected 1..65535)\n";
+                    return 1;
+                }
             } else if (k == "name" || k == "server_name") {
                 server_name = v;
             } else if (k == "games") {
@@ -87,16 +118,41 @@ int main(int argc, char** argv) {
             } else if (k == "banlist") {
                 banlist_path = v;
             } else if (k == "max_rooms") {
-                const int parsed = std::atoi(v.c_str());
-                if (parsed >= 1 && parsed <= 1024) max_rooms = static_cast<std::size_t>(parsed);
+                if (!parse_uint_range<std::size_t>(v, 1, 1024, max_rooms)) {
+                    std::cerr << "[psynet] Invalid max_rooms in config: '" << v << "' (expected 1..1024)\n";
+                    return 1;
+                }
+            } else if (k == "private_only") {
+                if (!parse_bool_flag(v, private_only)) {
+                    std::cerr << "[psynet] Invalid private_only in config: '" << v << "' (expected 0 or 1)\n";
+                    return 1;
+                }
+            } else if (k == "relay_room_kbps") {
+                if (!parse_uint_range<std::size_t>(v, 4, 1048576, relay_room_kbps)) {
+                    std::cerr << "[psynet] Invalid relay_room_kbps in config: '" << v << "' (expected 4..1048576)\n";
+                    return 1;
+                }
+            } else if (k == "relay_rate_limit") {
+                if (!parse_uint_range<std::size_t>(v, 1, 100000, relay_rate_limit)) {
+                    std::cerr << "[psynet] Invalid relay_rate_limit in config: '" << v << "' (expected 1..100000)\n";
+                    return 1;
+                }
             }
         }
     }
 
     // Optional environment overrides (ideal for Docker / systemd / Fly.io)
     if (const char* v = setting("PORT")) {
-        const int parsed = std::atoi(v);
-        if (parsed >= 1 && parsed <= 65535) port = static_cast<std::uint16_t>(parsed);
+        if (!parse_uint_range<std::uint16_t>(v, 1, 65535, port)) {
+            std::cerr << "[psynet] Invalid PSYNET_PORT: '" << v << "' (expected 1..65535)\n";
+            return 1;
+        }
+    }
+    if (const char* v = setting("PRIVATE_ONLY")) {
+        if (!parse_bool_flag(v, private_only)) {
+            std::cerr << "[psynet] Invalid PSYNET_PRIVATE_ONLY: '" << v << "' (expected 0 or 1)\n";
+            return 1;
+        }
     }
     if (const char* v = setting("NAME")) server_name = v;
     if (const char* v = setting("GAMES")) games = v;
@@ -104,47 +160,93 @@ int main(int argc, char** argv) {
     if (const char* v = setting("STATUS_JSON")) status_json_path = v;
     if (const char* v = setting("BLOCKLIST")) blocklist_path = v;
     if (const char* v = setting("BANLIST")) banlist_path = v;
-    std::size_t relay_room_kbps = 0;
     if (const char* v = setting("RELAY_ROOM_KBPS")) {
-        const int parsed = std::atoi(v);
-        if (parsed >= 4 && parsed <= 1048576) relay_room_kbps = static_cast<std::size_t>(parsed);
+        if (!parse_uint_range<std::size_t>(v, 4, 1048576, relay_room_kbps)) {
+            std::cerr << "[psynet] Invalid PSYNET_RELAY_ROOM_KBPS: '" << v << "' (expected 4..1048576)\n";
+            return 1;
+        }
+    }
+    if (const char* v = setting("RELAY_RATE_LIMIT")) {
+        if (!parse_uint_range<std::size_t>(v, 1, 100000, relay_rate_limit)) {
+            std::cerr << "[psynet] Invalid PSYNET_RELAY_RATE_LIMIT: '" << v << "' (expected 1..100000)\n";
+            return 1;
+        }
     }
     std::size_t relay_total_kbps = 0;
     if (const char* v = setting("RELAY_TOTAL_KBPS")) {
-        const int parsed = std::atoi(v);
-        if (parsed >= 4 && parsed <= 16777216) relay_total_kbps = static_cast<std::size_t>(parsed);
+        if (!parse_uint_range<std::size_t>(v, 4, 16777216, relay_total_kbps)) {
+            std::cerr << "[psynet] Invalid PSYNET_RELAY_TOTAL_KBPS: '" << v << "' (expected 4..16777216)\n";
+            return 1;
+        }
     }
     if (const char* v = setting("MAX_ROOMS")) {
-        const int parsed = std::atoi(v);
-        if (parsed >= 1 && parsed <= 1024) max_rooms = static_cast<std::size_t>(parsed);
+        if (!parse_uint_range<std::size_t>(v, 1, 1024, max_rooms)) {
+            std::cerr << "[psynet] Invalid PSYNET_MAX_ROOMS: '" << v << "' (expected 1..1024)\n";
+            return 1;
+        }
     }
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if ((arg == "--config" || arg == "-c") && i + 1 < argc) {
-            ++i; // Already loaded above
-        } else if ((arg == "--port" || arg == "-p") && i + 1 < argc) {
-            const int parsed = std::atoi(argv[++i]);
-            if (parsed >= 1 && parsed <= 65535) {
-                port = static_cast<std::uint16_t>(parsed);
+        auto need_value = [&]() -> const char* {
+            if (i + 1 >= argc) {
+                std::cerr << "[psynet] Missing value for " << arg << "\n";
+                return nullptr;
             }
-        } else if ((arg == "--name" || arg == "-n") && i + 1 < argc) {
-            server_name = argv[++i];
-        } else if ((arg == "--games" || arg == "-g") && i + 1 < argc) {
-            games = argv[++i];
-        } else if (arg == "--motd" && i + 1 < argc) {
-            motd = argv[++i];
-        } else if (arg == "--status-json" && i + 1 < argc) {
-            status_json_path = argv[++i];
-        } else if (arg == "--max-rooms" && i + 1 < argc) {
-            const int parsed = std::atoi(argv[++i]);
-            if (parsed >= 1 && parsed <= 1024) max_rooms = static_cast<std::size_t>(parsed);
+            return argv[++i];
+        };
+        if (arg == "--config" || arg == "-c") {
+            ++i; // Already loaded above
+        } else if (arg == "--port" || arg == "-p") {
+            const char* v = need_value();
+            if (!v || !parse_uint_range<std::uint16_t>(v, 1, 65535, port)) {
+                if (v) std::cerr << "[psynet] Invalid --port: '" << v << "' (expected 1..65535)\n";
+                return 1;
+            }
+        } else if (arg == "--name" || arg == "-n") {
+            const char* v = need_value();
+            if (!v) return 1;
+            server_name = v;
+        } else if (arg == "--games" || arg == "-g") {
+            const char* v = need_value();
+            if (!v) return 1;
+            games = v;
+        } else if (arg == "--motd") {
+            const char* v = need_value();
+            if (!v) return 1;
+            motd = v;
+        } else if (arg == "--status-json") {
+            const char* v = need_value();
+            if (!v) return 1;
+            status_json_path = v;
+        } else if (arg == "--max-rooms") {
+            const char* v = need_value();
+            if (!v || !parse_uint_range<std::size_t>(v, 1, 1024, max_rooms)) {
+                if (v) std::cerr << "[psynet] Invalid --max-rooms: '" << v << "' (expected 1..1024)\n";
+                return 1;
+            }
+        } else if (arg == "--relay-room-kbps") {
+            const char* v = need_value();
+            if (!v || !parse_uint_range<std::size_t>(v, 4, 1048576, relay_room_kbps)) {
+                if (v) std::cerr << "[psynet] Invalid --relay-room-kbps: '" << v << "' (expected 4..1048576)\n";
+                return 1;
+            }
+        } else if (arg == "--relay-rate-limit") {
+            const char* v = need_value();
+            if (!v || !parse_uint_range<std::size_t>(v, 1, 100000, relay_rate_limit)) {
+                if (v) std::cerr << "[psynet] Invalid --relay-rate-limit: '" << v << "' (expected 1..100000)\n";
+                return 1;
+            }
         } else if (arg == "--private-only") {
             private_only = true;
-        } else if ((arg == "--blocklist" || arg == "-b") && i + 1 < argc) {
-            blocklist_path = argv[++i];
-        } else if (arg == "--banlist" && i + 1 < argc) {
-            banlist_path = argv[++i];
+        } else if (arg == "--blocklist" || arg == "-b") {
+            const char* v = need_value();
+            if (!v) return 1;
+            blocklist_path = v;
+        } else if (arg == "--banlist") {
+            const char* v = need_value();
+            if (!v) return 1;
+            banlist_path = v;
         } else if (arg == "--health-check") {
             run_health_check = true;
             if (i + 1 < argc && argv[i + 1][0] != '\0' && argv[i + 1][0] != '-') {
@@ -155,16 +257,21 @@ int main(int argc, char** argv) {
                       << "Usage: psynet_server [port] [--port 27779] [--name \"My Server\"]\n"
                       << "                     [--games \"psychonauts, dcote:32\"] (default: psychonauts)\n"
                       << "                     [--motd \"Welcome!\"] [--status-json /tmp/psynet-status.json]\n"
-                      << "                     [--max-rooms 256] [--private-only] [--blocklist /path/wordlist.txt]\n"
+                      << "                     [--max-rooms 256] [--relay-room-kbps 2048]\n"
+                      << "                     [--relay-rate-limit 400] [--private-only]\n"
+                      << "                     [--blocklist /path/wordlist.txt]\n"
                       << "                     [--banlist /path/banned-ips.txt]\n"
                       << "                     [--config /etc/psynet.ini]\n"
                       << "                     [--health-check 127.0.0.1:27779]\n";
             return 0;
         } else if (!arg.empty() && arg[0] >= '0' && arg[0] <= '9') {
-            const int parsed = std::atoi(arg.c_str());
-            if (parsed >= 1 && parsed <= 65535) {
-                port = static_cast<std::uint16_t>(parsed);
+            if (!parse_uint_range<std::uint16_t>(arg, 1, 65535, port)) {
+                std::cerr << "[psynet] Invalid port argument: '" << arg << "' (expected 1..65535)\n";
+                return 1;
             }
+        } else {
+            std::cerr << "[psynet] Unknown argument: '" << arg << "' (use --help)\n";
+            return 1;
         }
     }
 
@@ -176,8 +283,11 @@ int main(int argc, char** argv) {
         std::uint16_t hc_port = port;
         const auto colon = host.rfind(':');
         if (colon != std::string::npos) {
-            const int parsed = std::atoi(host.substr(colon + 1).c_str());
-            if (parsed >= 1 && parsed <= 65535) hc_port = static_cast<std::uint16_t>(parsed);
+            const std::string port_str = host.substr(colon + 1);
+            if (!parse_uint_range<std::uint16_t>(port_str, 1, 65535, hc_port)) {
+                std::cerr << "[psynet] Health check failed: invalid port '" << port_str << "'\n";
+                return 1;
+            }
             host = host.substr(0, colon);
         }
         const std::string ip = psynet::UdpTransport::resolve_ipv4(host);
@@ -190,18 +300,23 @@ int main(int argc, char** argv) {
             std::cerr << "[psynet] Health check failed: could not open UDP socket\n";
             return 1;
         }
+        const psynet::Endpoint target{ip, hc_port};
         const std::string req = "PSYRELAY1|STATS";
-        probe.send_to(psynet::Endpoint{ip, hc_port}, std::vector<std::uint8_t>(req.begin(), req.end()));
+        const std::vector<std::uint8_t> req_bytes(req.begin(), req.end());
         psynet::ReceivedDatagram d{};
-        for (int attempt = 0; attempt < 150; ++attempt) {
-            if (probe.poll_receive(d)) {
-                const std::string reply(reinterpret_cast<const char*>(d.payload.data()), d.payload.size());
-                if (reply.rfind("PSYRELAY1|STATS|", 0) == 0) {
-                    std::cout << reply << "\n";
-                    return 0;
+        for (int retry = 0; retry < 3; ++retry) {
+            probe.send_to(target, req_bytes);
+            for (int attempt = 0; attempt < 5; ++attempt) {
+                if (!probe.wait_readable(100)) continue;
+                while (probe.poll_receive(d)) {
+                    if (!(d.from == target)) continue;
+                    const std::string reply(reinterpret_cast<const char*>(d.payload.data()), d.payload.size());
+                    if (reply.rfind("PSYRELAY1|STATS|", 0) == 0) {
+                        std::cout << reply << "\n";
+                        return 0;
+                    }
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         std::cerr << "[psynet] Health check failed: no response from " << ip << ":" << hc_port << "\n";
         return 1;
@@ -214,6 +329,7 @@ int main(int argc, char** argv) {
     server.set_max_rooms(max_rooms);
     if (relay_room_kbps) server.set_relay_room_bytes_per_sec(relay_room_kbps * 1024);
     if (relay_total_kbps) server.set_relay_total_bytes_per_sec(relay_total_kbps * 1024);
+    if (relay_rate_limit) server.set_relay_rate_limit(relay_rate_limit);
     std::string games_error;
     if (!games.empty() && !server.set_games(games, games_error)) {
         std::cerr << "[psynet] Invalid games setting: " << games_error << "\n";
@@ -262,9 +378,14 @@ int main(int argc, char** argv) {
     if (!server.motd().empty()) {
         std::cout << "[psynet] MOTD: " << server.motd() << "\n";
     }
+    bool status_write_warned = false;
     if (!status_json_path.empty()) {
-        server.write_status_json_file(status_json_path);
-        std::cout << "[psynet] Writing live JSON status snapshots to " << status_json_path << "\n";
+        if (server.write_status_json_file(status_json_path)) {
+            std::cout << "[psynet] Writing live JSON status snapshots to " << status_json_path << "\n";
+        } else {
+            status_write_warned = true;
+            std::cerr << "[psynet] Warning: failed to write JSON status snapshot to " << status_json_path << "\n";
+        }
     }
     std::cout.flush();
 
@@ -282,11 +403,16 @@ int main(int argc, char** argv) {
         }
         if (!status_json_path.empty() &&
             (rooms_changed || std::chrono::duration_cast<std::chrono::seconds>(now - last_json_write).count() >= 5)) {
-            server.write_status_json_file(status_json_path);
+            if (server.write_status_json_file(status_json_path)) {
+                status_write_warned = false;
+            } else if (!status_write_warned) {
+                status_write_warned = true;
+                std::cerr << "[psynet] Warning: failed to write JSON status snapshot to " << status_json_path << "\n";
+            }
             last_json_write = now;
         }
-        // Keep going while datagrams are waiting; rest briefly only when the socket is idle.
-        if (handled == 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        // Keep draining while datagrams are waiting; otherwise block in poll() until a packet arrives or timers tick.
+        if (handled == 0) server.wait_readable(100);
     }
 
     server.stop();

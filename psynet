@@ -48,12 +48,21 @@ find_docker() {
 
 compose() { "${DOCKER[@]}" compose "$@"; }
 
+strip_image_tag() {
+    local image="$1"
+    if [[ "${image##*/}" == *:* ]]; then
+        echo "${image%:*}"
+    else
+        echo "$image"
+    fi
+}
+
 # Keeps the images that work now, so going back needs no build and no download.
 keep_images() {
     local image
     for image in $(compose config --images); do
         "${DOCKER[@]}" image inspect "$image" >/dev/null 2>&1 || continue
-        "${DOCKER[@]}" tag "$image" "${image%%:*}:previous" || return 1
+        "${DOCKER[@]}" tag "$image" "$(strip_image_tag "$image"):previous" || return 1
         KEPT+=("$image")
     done
 }
@@ -64,7 +73,7 @@ go_back() {
     git reset -q --keep "$FROM_COMMIT"
     local image
     for image in ${KEPT[@]+"${KEPT[@]}"}; do
-        "${DOCKER[@]}" tag "${image%%:*}:previous" "$image"
+        "${DOCKER[@]}" tag "$(strip_image_tag "$image"):previous" "$image"
     done
     if [ "$SWITCHED" = 1 ]; then
         compose up -d --no-build --wait --wait-timeout 90 \
