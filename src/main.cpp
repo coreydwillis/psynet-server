@@ -6,7 +6,9 @@
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
+#include <exception>
 #include <iostream>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -172,6 +174,16 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    std::size_t relay_total_kbps = 0;
+    if (const char* v = setting("RELAY_TOTAL_KBPS")) {
+        const std::string text = v;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), relay_total_kbps);
+        if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || relay_total_kbps < 4 ||
+            relay_total_kbps > 16777216) {
+            std::cerr << "[psynet] Invalid PSYNET_RELAY_TOTAL_KBPS: '" << text << "' (expected 4 to 16777216)\n";
+            return 1;
+        }
+    }
     if (const char* v = setting("MAX_ROOMS")) {
         if (!parse_uint_range<std::size_t>(v, 1, 1024, max_rooms)) {
             std::cerr << "[psynet] Invalid PSYNET_MAX_ROOMS: '" << v << "' (expected 1..1024)\n";
@@ -318,10 +330,17 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
+    try {
+        (void)std::random_device{}();
+    } catch (const std::exception& error) {
+        std::cerr << "[psynet] The system has no source of randomness: " << error.what() << "\n";
+        return 1;
+    }
     psynet::RelayServer server;
     server.set_max_rooms(max_rooms);
     if (relay_room_kbps) server.set_relay_room_bytes_per_sec(relay_room_kbps * 1024);
     if (relay_rate_limit) server.set_relay_rate_limit(relay_rate_limit);
+    if (relay_total_kbps) server.set_relay_total_bytes_per_sec(relay_total_kbps * 1024);
     std::string games_error;
     if (!games.empty() && !server.set_games(games, games_error)) {
         std::cerr << "[psynet] Invalid games setting: " << games_error << "\n";
