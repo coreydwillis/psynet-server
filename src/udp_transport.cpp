@@ -177,7 +177,8 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         return false;
     }
 
-    for (int attempts = 0; attempts < 8; ++attempts) {
+    int error_retries = 0;
+    while (error_retries < 8) {
         sockaddr_in src{};
 #ifdef _WIN32
         int src_len = sizeof(src);
@@ -192,6 +193,7 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         }
         if (n < 0) {
             if (::WSAGetLastError() == WSAEMSGSIZE) {
+                ++error_retries;
                 continue;
             }
             return false;
@@ -209,6 +211,7 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         }
         if (n < 0) {
             if (errno == EINTR) {
+                ++error_retries;
                 continue;
             }
             return false;

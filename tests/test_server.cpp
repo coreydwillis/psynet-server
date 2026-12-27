@@ -6,6 +6,12 @@
 #include <map>
 #include <string>
 #include <thread>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 using namespace psynet;
 
@@ -339,6 +345,9 @@ void test_security_and_connectivity_hardening() {
         // "custombad" with UTF-8 combining acute accent (U+0301 = \xCC\x81) after 'c'
         CHECK(peer.ask("PSYRELAY1|REGISTER3|R-2|1|8|coop|A|Jack|1|0|c\xCC\x81ustombad|psychonauts|1") ==
               "PSYRELAY1|BLOCKED_NAME|R-2");
+        // U+1CD0 (Vedic Tone Karshana, category Mn, UTF-8 \xE1\xB3\x90) inside a multi-word name
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-3|1|8|coop|A|Jack|1|0|hello c\xE1\xB3\x90ustombad|psychonauts|1") ==
+              "PSYRELAY1|BLOCKED_NAME|R-3");
     }
 
     // Banning an IP immediately evicts active rooms, relay routes, and menu players.
@@ -387,11 +396,23 @@ void test_security_and_connectivity_hardening() {
         CHECK(delivered == 8);
     }
 
-    // UdpTransport::wait_readable returns false when idle and true once data arrives.
+    // UdpTransport::wait_readable returns false when idle, and poll_receive drains >8 empty datagrams to reach real data.
     {
         UdpTransport rx, tx;
         CHECK(rx.bind(0) && tx.bind(0));
         CHECK(!rx.wait_readable(10));
+#ifndef _WIN32
+        const int raw = ::socket(AF_INET, SOCK_DGRAM, 0);
+        CHECK(raw >= 0);
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(rx.local_port());
+        CHECK(::inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) == 1);
+        for (int i = 0; i < 12; ++i) {
+            CHECK(::sendto(raw, "", 0, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) == 0);
+        }
+        ::close(raw);
+#endif
         CHECK(tx.send_to({"127.0.0.1", rx.local_port()}, {'o', 'k'}));
         CHECK(rx.wait_readable(100));
         ReceivedDatagram d;
