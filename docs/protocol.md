@@ -43,7 +43,7 @@ A quarter of the rooms are kept for proven hosts. When the server or a game is f
 | `UNSUPPORTED_GAME\|<game>` | The server doesn't accept this game |
 | `INVALID_NAME\|<code>` | A bad name or flag, or the wrong number of fields |
 | `INVALID_ROOM\|<code>` | A bad player count, mode, level, game or version |
-| `BLOCKED_NAME\|<code>` | The name filter refused the code or a name |
+| `BLOCKED_NAME\|<code>` | The name filter refused the code, a name, the mode or the level |
 | `RATE_LIMIT` | Too many messages (40 a second) or rooms from this address (8) or its /24 network (32) |
 
 One address can try or register 20 different room codes a minute. More are answered with `RATE_LIMIT`.

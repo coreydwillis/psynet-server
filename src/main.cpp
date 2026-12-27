@@ -177,11 +177,8 @@ int main(int argc, char** argv) {
     }
     std::size_t relay_total_kbps = 0;
     if (const char* v = setting("RELAY_TOTAL_KBPS")) {
-        const std::string text = v;
-        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), relay_total_kbps);
-        if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || relay_total_kbps < 4 ||
-            relay_total_kbps > 16777216) {
-            std::cerr << "[psynet] Invalid PSYNET_RELAY_TOTAL_KBPS: '" << text << "' (expected 4 to 16777216)\n";
+        if (!parse_uint_range<std::size_t>(v, 4, 16777216, relay_total_kbps)) {
+            std::cerr << "[psynet] Invalid PSYNET_RELAY_TOTAL_KBPS: '" << v << "' (expected 4..16777216)\n";
             return 1;
         }
     }
@@ -341,8 +338,8 @@ int main(int argc, char** argv) {
     psynet::RelayServer& server = *server_ptr;
     server.set_max_rooms(max_rooms);
     if (relay_room_kbps) server.set_relay_room_bytes_per_sec(relay_room_kbps * 1024);
-    if (relay_rate_limit) server.set_relay_rate_limit(relay_rate_limit);
     if (relay_total_kbps) server.set_relay_total_bytes_per_sec(relay_total_kbps * 1024);
+    if (relay_rate_limit) server.set_relay_rate_limit(relay_rate_limit);
     std::string games_error;
     if (!games.empty() && !server.set_games(games, games_error)) {
         std::cerr << "[psynet] Invalid games setting: " << games_error << "\n";
@@ -368,9 +365,13 @@ int main(int argc, char** argv) {
         if (server.load_ip_banlist_file(banlist_path)) {
             std::cout << "[psynet] Loaded " << server.banned_ip_count()
                       << " IP banlist entries from " << banlist_path << "\n";
+            if (server.skipped_ban_count()) {
+                std::cout << "[psynet] Skipped " << server.skipped_ban_count()
+                          << " ban lines. They aren't an IPv4 address or range, or the list is full\n";
+            }
         } else {
             std::cout << "[psynet] Watching IP banlist path " << banlist_path
-                      << " (file not present yet; will hot-reload when created)\n";
+                      << " (file missing or not readable yet; will hot-reload when it is)\n";
         }
     }
     if (!server.start(port)) {

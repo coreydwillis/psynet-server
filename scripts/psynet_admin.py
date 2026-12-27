@@ -55,11 +55,31 @@ def write_policy(path: Path, lines: list[str]) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def plain(text: str) -> str:
+    """Leaves out control characters, so a server's names can't change what the terminal shows."""
+    return "".join(c for c in text if c.isprintable())
+
+
+def parse_ban(text: str) -> str:
+    """An IPv4 address, or a range such as 203.0.113.0/24. Raises ValueError for anything else."""
+    text = text.strip()
+    if "/" not in text:
+        return str(ipaddress.IPv4Address(text))
+    network = ipaddress.IPv4Network(text, strict=False)
+    if network.prefixlen < 8:
+        raise ValueError("range too large")
+    return str(network)
+
+
 def parse_ip_line(line: str) -> str:
     body = line.split("#", 1)[0].strip()
     if not body:
         return ""
-    return body.split()[0]
+    entry = body.split()[0]
+    try:
+        return parse_ban(entry)  # the way the server reads it, so 203.0.113.42/24 matches 203.0.113.0/24
+    except ValueError:
+        return entry
 
 
 def read_lines(path: Path) -> list[str]:
@@ -70,9 +90,9 @@ def read_lines(path: Path) -> list[str]:
 
 def cmd_ban_ip(admin_dir: Path, ip_raw: str, reason_parts: list[str]) -> int:
     try:
-        ip = str(ipaddress.IPv4Address(ip_raw.strip()))
+        ip = parse_ban(ip_raw)
     except ValueError:
-        print(f"Error: '{ip_raw}' is not a valid IPv4 address (server is IPv4-only).", file=sys.stderr)
+        print(f"Error: '{ip_raw}' is not an IPv4 address or a range such as 203.0.113.0/24.", file=sys.stderr)
         return 1
 
     admin_dir.mkdir(parents=True, exist_ok=True)
@@ -96,7 +116,7 @@ def cmd_ban_ip(admin_dir: Path, ip_raw: str, reason_parts: list[str]) -> int:
 def cmd_unban_ip(admin_dir: Path, ip_raw: str) -> int:
     target = ip_raw.strip()
     try:
-        target = str(ipaddress.ip_address(target))
+        target = parse_ban(target)
     except ValueError:
         pass
 
@@ -196,7 +216,7 @@ def query_list(sock: socket.socket, command: str) -> list[dict[str, str]]:
             data, _ = sock.recvfrom(4096)
         except socket.timeout:
             break
-        text = data.decode("utf-8", errors="replace")
+        text = plain(data.decode("utf-8", errors="replace"))
         parts = text.split("|")
         if len(parts) < 2 or parts[0] != "PSYRELAY1":
             continue
@@ -230,7 +250,7 @@ def query_games(sock: socket.socket) -> list[list[str]]:
     for _ in range(2):
         sock.send(request.encode("ascii"))
         try:
-            parts = sock.recv(4096).decode("utf-8", errors="replace").split("|")
+            parts = plain(sock.recv(4096).decode("utf-8", errors="replace")).split("|")
         except socket.timeout:
             break
         if parts[:2] == ["PSYRELAY1", "GAMES"]:
@@ -273,7 +293,7 @@ def cmd_status(target: str) -> int:
             print(f"Error: no response from {host} ({ip}:{port}).", file=sys.stderr)
             return 1
 
-        reply = data.decode("utf-8", errors="replace")
+        reply = plain(data.decode("utf-8", errors="replace"))
         parts = reply.split("|")
         if len(parts) < 9 or parts[0] != "PSYRELAY1" or parts[1] != "STATS":
             print(f"Unexpected STATS reply: {reply}")
@@ -327,11 +347,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_ban = sub.add_parser("ban-ip", help="Append an IP address to banned-ips.txt")
-    p_ban.add_argument("ip", help="IPv4 or IPv6 address to ban")
+    p_ban.add_argument("ip", help="IPv4 address or range to ban, such as 203.0.113.42 or 203.0.113.0/24")
     p_ban.add_argument("reason", nargs="*", help="Optional reason comment")
 
     p_unban = sub.add_parser("unban-ip", help="Remove an IP address from banned-ips.txt")
-    p_unban.add_argument("ip", help="IPv4 or IPv6 address to unban")
+    p_unban.add_argument("ip", help="IPv4 address or range to unban")
 
     p_block = sub.add_parser("block-name", help="Append a word or phrase to blocked-names.txt")
     p_block.add_argument("word", nargs="+", help="Word or phrase to block in room/host names")
