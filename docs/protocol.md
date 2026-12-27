@@ -89,8 +89,9 @@ Send `PSYRELAY1|MENU_LEAVE` when leaving the menu. A player who stops sending di
 
 | Command | Answer |
 | :--- | :--- |
-| `PING\|<game>` | `PONG\|<public_rooms>\|<total_rooms>[\|<name>[\|<motd>]]` for that game, or `UNSUPPORTED_GAME` |
+| `PING\|<game>` | `PONG\|<public_rooms>\|<total_rooms>[\|<name>[\|<motd>]]` for that game (using per-game overrides when set), or `UNSUPPORTED_GAME` |
 | `GAMES` | After a challenge like `LIST3`: `GAMES\|<id>:<public>:<total>:<limit>\|...` |
+| `LOOKUP3\|<game>\|<code>` | After a challenge like `LIST3`: `ROOM\|<code>\|<game>\|<version>\|<players>\|<max>\|<password>\|<mode>\|<level>\|<host>\|<server_name>[\|<host_ping_ms>]`, `NOTFOUND\|<code>`, `UNSUPPORTED_GAME\|<game>`, or `RATE_LIMIT` (missing and unlisted rooms share the 20-code/minute guess limit) |
 | `STATS` | `STATS\|<uptime>\|<public>\|<total>\|<players_relayed>\|<packets>\|<max_rooms>\|<name>[\|<motd>]` for the whole server |
 
 ## Relay Frames
