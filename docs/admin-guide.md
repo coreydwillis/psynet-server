@@ -111,7 +111,7 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 
 `psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_ROOM_KBPS` has no flag.
 
-`--config` reads `port`, `name`, `games`, `motd`, `max_rooms`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
+`--config` reads `port`, `name` (or `server_name`), `games`, `motd`, `max_rooms`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
 
 Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
 
