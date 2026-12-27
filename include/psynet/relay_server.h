@@ -1246,11 +1246,13 @@ private:
                         blocklist_mtime_ = mtime;
                         blocklist_file_size_ = sz;
                         blocklist_has_mtime_ = true;
+                        blocklist_unreadable_ = false;
                         evict_blocked_sessions();
                         std::cout << "[psynet] Hot-reloaded word blocklist (" << content_filter_.size()
                                   << " entries) from " << blocklist_path_ << "\n";
                         std::cout.flush();
-                    } else {
+                    } else if (!blocklist_unreadable_) {
+                        blocklist_unreadable_ = true;
                         std::cerr << "[psynet] Could not reload word blocklist from " << blocklist_path_
                                   << " (unreadable or over 512 KiB); keeping current list\n";
                     }
@@ -1259,6 +1261,7 @@ private:
                 content_filter_.reset_to_bundled();
                 blocklist_file_size_ = 0;
                 blocklist_has_mtime_ = false;
+                blocklist_unreadable_ = false;
                 std::cout << "[psynet] Word blocklist file removed; reverted to bundled list ("
                           << content_filter_.size() << " entries)\n";
                 std::cout.flush();
@@ -1293,6 +1296,7 @@ private:
     std::filesystem::file_time_type blocklist_mtime_{};
     std::uintmax_t blocklist_file_size_ = 0;
     bool blocklist_has_mtime_ = false;
+    bool blocklist_unreadable_ = false;
     std::chrono::steady_clock::time_point last_reload_check_{std::chrono::steady_clock::now()};
     std::string server_label_;
     std::string motd_;

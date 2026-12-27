@@ -24,6 +24,7 @@ import stat
 import tempfile
 import socket
 import sys
+import unicodedata
 from pathlib import Path
 
 DEFAULT_PORT = 27779
@@ -145,9 +146,12 @@ def cmd_unban_ip(admin_dir: Path, ip_raw: str) -> int:
 
 def cmd_block_name(admin_dir: Path, word_parts: list[str]) -> int:
     word = " ".join(word_parts).strip()
-    alnum_count = sum(ch.isalnum() for ch in word)
-    if len(word) < 2 or len(word) > 100 or word.startswith("#") or not word.isprintable() or alnum_count < 2:
-        print("Error: enter 2 to 100 printable characters with at least 2 letters/digits and no leading #.", file=sys.stderr)
+    ascii_alnum = sum(ch.isascii() and ch.isalnum() for ch in unicodedata.normalize("NFKD", word))
+    if len(word) < 2 or len(word) > 100 or word.startswith("#") or not word.isprintable() or ascii_alnum < 2:
+        print(
+            "Error: enter 2 to 100 printable characters with at least 2 Latin/ASCII letters or digits and no leading #.",
+            file=sys.stderr,
+        )
         return 1
 
     admin_dir.mkdir(parents=True, exist_ok=True)
