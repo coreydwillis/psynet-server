@@ -645,6 +645,19 @@ void test_content_filter_hardening() {
     CHECK(!filter.contains_blocked("Booby Trap"));
     CHECK(!filter.contains_blocked("Transformer"));
 
+    // An 's, 't or number before a word isn't the start of it
+    CHECK(!filter.contains_blocked("Raz's Hit Squad"));
+    CHECK(!filter.contains_blocked("Let\xE2\x80\x99s hit it"));
+    CHECK(!filter.contains_blocked("Corey's Pics"));
+    CHECK(!filter.contains_blocked("DON'T TRON"));
+    CHECK(!filter.contains_blocked("5 hit combo"));
+    CHECK(filter.contains_blocked("Raz's sh it"));
+    CHECK(filter.contains_blocked("s hit"));
+    CHECK(filter.contains_blocked("5 h 1 t"));
+    CHECK(filter.contains_blocked("sh 1t"));
+    CHECK(filter.contains_blocked("sh'it"));
+    CHECK(filter.contains_blocked("fuck's"));
+
     // Anti-trans hate-speech phrases and plurals are blocked (including obfuscated forms)
     CHECK(filter.contains_blocked("anti trans"));
     CHECK(filter.contains_blocked("kill all trans"));

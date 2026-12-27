@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iterator>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -280,6 +283,53 @@ public:
         return out;
     }
 
+    // Splits a name where two neighbors aren't halves of one word: after an ending such as the 's in "Raz's hit",
+    // and around a number of its own such as "5 hit". Joining those would block ordinary names.
+    static std::vector<std::string> split_for_pairs(const std::string& raw) {
+        const auto is_letter = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; };
+        const auto is_digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
+        // Any byte of a non-English letter counts as part of a word.
+        const auto in_word = [&](char c) { return is_letter(c) || is_digit(c) || static_cast<unsigned char>(c) >= 0x80; };
+        std::string text;
+        text.reserve(raw.size());
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            const std::string_view rest = std::string_view(raw).substr(i);
+            if (rest.starts_with("\xE2\x80\x99") || rest.starts_with("\xE2\x80\x98")) { // curly apostrophes
+                text.push_back('\'');
+                i += 2;
+            } else {
+                text.push_back(raw[i]);
+            }
+        }
+        std::vector<std::string> out(1);
+        for (std::size_t i = 0; i < text.size();) {
+            std::size_t skip = 0;
+            if (text[i] == '\'' && i > 0 && in_word(text[i - 1])) {
+                std::string ending;
+                std::size_t end = i + 1;
+                while (end < text.size() && is_letter(text[end]) && ending.size() < 3) {
+                    ending.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(text[end++]))));
+                }
+                static constexpr std::string_view endings[] = {"s", "t", "d", "m", "ll", "re", "ve"};
+                if ((end == text.size() || !in_word(text[end])) &&
+                    std::find(std::begin(endings), std::end(endings), ending) != std::end(endings)) {
+                    skip = end - i;
+                }
+            } else if (is_digit(text[i]) && (i == 0 || !in_word(text[i - 1]))) {
+                std::size_t end = i;
+                while (end < text.size() && is_digit(text[end])) ++end;
+                if (end == text.size() || !in_word(text[end])) skip = end - i;
+            }
+            if (skip) {
+                out.emplace_back();
+                i += skip;
+            } else {
+                out.back().push_back(text[i++]);
+            }
+        }
+        return out;
+    }
+
     // Returns true if candidate text contains a blocked word (whole-token, stretched, adjacent split, or compact match)
     // or blocked multi-word phrase.
     bool contains_blocked(const std::string& candidate) const {
@@ -327,10 +377,14 @@ public:
         }
 
         // 4. Check adjacent 2-token pairs (catches "my fu_ck room", "hi nigg-er")
-        for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
-            const std::string pair = tokens[i] + tokens[i + 1];
-            if (pair.size() >= 4 && matches_single_or_stretched(pair)) {
-                return true;
+        for (const std::string& piece : split_for_pairs(candidate)) {
+            std::string before;
+            std::istringstream words(normalize_text(piece));
+            for (std::string word; words >> word; before = word) {
+                const std::string pair = before + word;
+                if (!before.empty() && pair.size() >= 4 && matches_single_or_stretched(pair)) {
+                    return true;
+                }
             }
         }
 
