@@ -175,6 +175,8 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         return false;
     }
 
+    constexpr int kMaxEmptyPerPoll = 256;
+    int empty_skipped = 0;
     int error_retries = 0;
     while (error_retries < 8) {
         sockaddr_in src{};
@@ -187,6 +189,7 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
                            reinterpret_cast<sockaddr*>(&src),
                            &src_len);
         if (n == 0) {
+            if (++empty_skipped > kMaxEmptyPerPoll) return false;
             continue;
         }
         if (n < 0) {
@@ -205,6 +208,7 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
                                reinterpret_cast<sockaddr*>(&src),
                                &src_len);
         if (n == 0) {
+            if (++empty_skipped > kMaxEmptyPerPoll) return false;
             continue;
         }
         if (n < 0) {
