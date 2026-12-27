@@ -263,7 +263,7 @@ std::string UdpTransport::canonicalize_ipv4(const std::string& ip) {
         return {};
     }
     char ip_str[INET_ADDRSTRLEN] = {};
-    if (::inet_ntop(AF_INET, &direct, ip_str, sizeof(ip_str))) {
+    if (::inet_ntop(AF_INET, &direct, ip_str, sizeof(ip_str)) && trimmed == ip_str) {
         return std::string(ip_str);
     }
     return {};
