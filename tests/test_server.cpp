@@ -526,9 +526,13 @@ void test_security_and_connectivity_hardening() {
         const std::string r1 = std::string("\x06") + "SCALE1" + std::string(16, '1');
         const std::string r2 = std::string("\x06") + "SCALE1" + std::string(16, '2');
         c1.send("PSY2Q" + r1);
-        const std::string h1 = host.receive().substr(5); // the IDs the host sees
+        const std::string q1 = host.receive();
+        CHECK(q1.starts_with("PSY2Q" + r1.substr(0, 7)) && q1.size() == 5 + r1.size());
+        const std::string h1 = q1.substr(5); // the ID the host sees
         c2.send("PSY2Q" + r2);
-        const std::string h2 = host.receive().substr(5);
+        const std::string q2 = host.receive();
+        CHECK(q2.starts_with("PSY2Q" + r2.substr(0, 7)) && q2.size() == 5 + r2.size());
+        const std::string h2 = q2.substr(5);
 
         // Complete join handshake for both clients so joined_count(room) == 2.
         host.send("PSY2K" + h1);
