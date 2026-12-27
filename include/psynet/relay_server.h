@@ -75,6 +75,7 @@ struct RelayRoom {
     std::unordered_map<std::string, std::string> host_ids;    // the host's connection ID to the player's
     std::chrono::steady_clock::time_point last_heartbeat{};
     ByteBudget relayed;
+    ByteBudget host_frames; // counts frames, not bytes
     ByteBudget join_requests; // apart, so a rush of them can't slow the players
     unsigned host_ping_ms = 0; // host to this server, as the host measured it. 0 when it hasn't said
 };
@@ -546,6 +547,7 @@ private:
             unsigned value = 256;
             const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
             if (result.ec != std::errc{} || value > 255 || result.ptr - text.data() > 3) return false;
+            if (text[0] == '0' && result.ptr - text.data() > 1) return false; // some programs read 010 as 8
             out = out << 8 | value;
             text.remove_prefix(static_cast<std::size_t>(result.ptr - text.data()));
             if (part == 3) return text.empty();
@@ -651,8 +653,15 @@ private:
         }
         auto& room = it->second;
         const bool from_host = d.from == room.host_endpoint;
-        // A host sends to every player, so it gets their shares together.
-        if (!request && !check_relay_rate_limit(d.from, from_host ? std::max<std::size_t>(1, room.routes.size()) : 1)) return;
+        if (from_host) {
+            // A host sends to every player, so each of its rooms gets those players' shares together.
+            if (!request && !room.host_frames.take(1, max_relay_per_sec_ * std::max<std::size_t>(1, room.routes.size()))) {
+                drop();
+                return;
+            }
+        } else if (!request && !check_relay_rate_limit(d.from)) {
+            return;
+        }
         const auto id_at = p.begin() + 6 + p[5];
         const std::string id(id_at, id_at + 16);
         auto& routes = room.routes;
@@ -1134,8 +1143,8 @@ private:
         return false;
     }
 
-    bool check_relay_rate_limit(const Endpoint& from, std::size_t scale = 1) {
-        if (++relay_counts_.at(from.ip, std::chrono::steady_clock::now()).amount <= max_relay_per_sec_ * scale) return true;
+    bool check_relay_rate_limit(const Endpoint& from) {
+        if (++relay_counts_.at(from.ip, std::chrono::steady_clock::now()).amount <= max_relay_per_sec_) return true;
         ++relay_rate_limited_drops_;
         return false;
     }
