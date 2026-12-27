@@ -22,6 +22,7 @@ services:
       PSYNET_MAX_ROOMS: ${PSYNET_MAX_ROOMS:-128}
       PSYNET_PRIVATE_ONLY: ${PSYNET_PRIVATE_ONLY:-0}
       PSYNET_RELAY_ROOM_KBPS: ${PSYNET_RELAY_ROOM_KBPS:-2048}
+      PSYNET_RELAY_TOTAL_KBPS: ${PSYNET_RELAY_TOTAL_KBPS:-65536}
       PSYNET_BANLIST: /etc/psynet/banned-ips.txt
       PSYNET_BLOCKLIST: /etc/psynet/blocked-names.txt
     volumes:

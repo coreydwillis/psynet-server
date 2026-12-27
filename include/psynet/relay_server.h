@@ -3,11 +3,13 @@
 // UDP room directory and fallback relay for one or more games.
 // docs/protocol.md describes every message. Every room belongs to one game.
 
+#include "psynet/address_limits.h"
 #include "psynet/content_filter.h"
 #include "psynet/games.h"
 #include "psynet/udp_transport.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <charconv>
 #include <cstdint>
@@ -15,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <random>
 #include <string>
@@ -26,9 +29,32 @@
 
 namespace psynet {
 
+// Bytes used in the current second.
+struct ByteBudget {
+    std::chrono::steady_clock::time_point window{};
+    std::size_t used = 0;
+
+    bool take(std::size_t bytes, std::size_t limit) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - window >= std::chrono::seconds(1)) {
+            window = now;
+            used = 0;
+        }
+        if (used + bytes > limit) return false;
+        used += bytes;
+        return true;
+    }
+};
+
 struct RelayClientEntry {
     Endpoint endpoint{};
     std::chrono::steady_clock::time_point last_seen{};
+    std::string host_id{}; // the connection ID the host sees, picked by this server
+    bool answered = false; // the host answered, so it receives what is sent to it
+    bool talking = false;  // the player answered the host
+    bool joined = false;   // the host accepted that answer
+    std::uint64_t opened = 0;
+    ByteBudget sent{};
 };
 
 struct RelayRoom {
@@ -44,10 +70,12 @@ struct RelayRoom {
     std::string server_name;
     bool is_public = true;
     bool has_password = false;
-    std::unordered_map<std::string, RelayClientEntry> routes;
+    bool proven = false; // the host showed that it receives what is sent to its address
+    std::unordered_map<std::string, RelayClientEntry> routes; // by the player's connection ID
+    std::unordered_map<std::string, std::string> host_ids;    // the host's connection ID to the player's
     std::chrono::steady_clock::time_point last_heartbeat{};
-    std::chrono::steady_clock::time_point relay_window{};
-    std::size_t relay_window_bytes = 0;
+    ByteBudget relayed;
+    ByteBudget join_requests; // apart, so a rush of them can't slow the players
     unsigned host_ping_ms = 0; // host to this server, as the host measured it. 0 when it hasn't said
 };
 
@@ -72,9 +100,9 @@ public:
     static constexpr std::size_t kMaxRoomsPerSubnet = 32; // per IPv4 /24
     static constexpr std::size_t kMaxRoutesPerIpPerRoom = 8;
     static constexpr std::size_t kMaxRoutesPerRoom = 32;
-    static constexpr std::size_t kMaxTrackedIps = 4096;
     static constexpr std::size_t kMaxReplyBytesPerIp = 16 * 1024; // per second
     static constexpr std::size_t kDefaultRelayRoomBytesPerSec = 2 * 1024 * 1024;
+    static constexpr std::size_t kDefaultRelayTotalBytesPerSec = 64 * 1024 * 1024;
     static constexpr std::size_t kMaxListResults = 64;
     static constexpr std::size_t kMaxMenuPlayers = 256;
     static constexpr std::size_t kMaxMenuPlayersPerIp = 4;
@@ -85,6 +113,10 @@ public:
     static constexpr std::size_t kDefaultRelayRatePerSec = 400;
     static constexpr std::size_t kMaxControlPacketBytes = 512;
     static constexpr std::size_t kMaxRelayPacketBytes = 2048;
+    static constexpr std::size_t kDefaultCodeGuessesPerMinute = 20; // per address
+    static constexpr std::size_t kMaxPendingPerRoom = 64; // players still joining, beside kMaxRoutesPerRoom who have
+    static constexpr std::size_t kPendingRouteBytesPerSec = 16 * 1024;
+    static constexpr std::size_t kJoinRequestBytesPerSec = 64 * 1024; // per room
 
     static constexpr std::size_t kMaxBanlistEntries = 20000;
     static constexpr std::size_t kMaxBannedRanges = 1000; // checked one by one for every message
@@ -96,14 +128,14 @@ public:
         rate_limited_drops_ = 0;
         relay_rate_limited_drops_ = 0;
         oversized_drops_ = 0;
+        control_counts_.clear();
+        relay_counts_.clear();
+        reply_counts_.clear();
+        code_counts_.clear();
+        send_budgets_ = {};
         send_failures_ = 0;
-        ip_rate_windows_.clear();
-        relay_rate_windows_.clear();
-        reply_windows_.clear();
-        list_proofs_.clear();
-        control_send_window_ = {};
-        control_send_bytes_ = 0;
-        unproven_send_bytes_ = 0;
+        relayed_total_ = {};
+        joins_total_ = {};
         return transport_.bind(port);
     }
 
@@ -111,10 +143,9 @@ public:
         transport_.close();
         rooms_.clear();
         menu_.clear();
-        ip_rate_windows_.clear();
-        relay_rate_windows_.clear();
-        reply_windows_.clear();
-        list_proofs_.clear();
+        control_counts_.clear();
+        relay_counts_.clear();
+        reply_counts_.clear();
     }
 
     bool wait_readable(int timeout_ms) { return transport_.wait_readable(timeout_ms); }
@@ -133,12 +164,18 @@ public:
     void set_control_rate_limit(std::size_t max_per_sec) {
         max_control_per_sec_ = std::max<std::size_t>(1, max_per_sec);
     }
+    // Different room codes that one address may try or register in a minute.
+    void set_code_guess_limit(std::size_t max_per_min) { max_code_guesses_ = std::max<std::size_t>(1, max_per_min); }
     void set_relay_rate_limit(std::size_t max_per_sec) {
         max_relay_per_sec_ = std::max<std::size_t>(1, max_per_sec);
     }
     // Relayed bytes per second that one room may use, so the relay can't be used as a free tunnel.
     void set_relay_room_bytes_per_sec(std::size_t bytes) {
         relay_room_bytes_per_sec_ = std::max<std::size_t>(4096, bytes);
+    }
+    // Relayed bytes per second for all rooms together.
+    void set_relay_total_bytes_per_sec(std::size_t bytes) {
+        relay_total_bytes_per_sec_ = std::max<std::size_t>(4096, bytes);
     }
     void set_server_label(const std::string& label) {
         server_label_ = sanitize_field(label, 48);
@@ -242,7 +279,9 @@ public:
         const std::string canonical = UdpTransport::canonicalize_ipv4(ip);
         banned_ips_.erase(canonical.empty() ? ip : canonical);
         IpRange range;
-        if (read_ip_range(ip, range)) std::erase(banned_ranges_, range);
+        std::istringstream words(ip);
+        std::string entry;
+        if (words >> entry && read_ip_range(entry, range)) std::erase(banned_ranges_, range);
     }
 
     std::size_t banned_ip_count() const { return banned_ips_.size() + banned_ranges_.size(); }
@@ -342,6 +381,7 @@ public:
         ReceivedDatagram dgram;
         while (processed < 256 && transport_.poll_receive(dgram)) {
             ++processed;
+            question_bytes_ = dgram.payload.size();
             handle_datagram(dgram);
         }
         evict_stale_rooms();
@@ -349,12 +389,6 @@ public:
     }
 
 private:
-    struct IpRateWindow {
-        std::chrono::steady_clock::time_point window_start;
-        std::size_t count = 0;
-        bool warned = false;
-    };
-
     const GameRule* find_game(std::string_view id) const {
         const auto it = std::find_if(games_.begin(), games_.end(), [&](const GameRule& g) { return g.id == id; });
         return it == games_.end() ? nullptr : &*it;
@@ -376,55 +410,37 @@ private:
         return result.ec == std::errc{} && result.ptr == input.data() + input.size() && value > 0;
     }
 
-    // `proven` marks answers to an address that has answered a challenge. Answers to unproven
-    // addresses, which a spoofed sender can ask for, may use only half of the server's budget,
-    // so they can't crowd out room lists. Every address also has its own budget.
-    void send_text(UdpTransport& tx, const Endpoint& to, const std::string& text, bool proven = false) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - control_send_window_ >= std::chrono::seconds(1)) {
-            control_send_window_ = now;
-            control_send_bytes_ = 0;
-            unproven_send_bytes_ = 0;
-        }
-        // Include IPv4 and UDP headers in the directory-wide response budget.
-        constexpr std::size_t max_bytes = 128 * 1024;
-        constexpr std::size_t max_unproven_bytes = max_bytes / 2;
-        constexpr std::size_t packet_overhead = 28;
-        const std::size_t cost = text.size() + packet_overhead;
-        if (cost > max_bytes - control_send_bytes_) return;
-        if (!proven && cost > max_unproven_bytes - std::min(unproven_send_bytes_, max_unproven_bytes)) return;
-        IpRateWindow* w = rate_window(reply_windows_, to.ip, now);
-        if (!w) return;
-        if (cost > kMaxReplyBytesPerIp - std::min(w->count, kMaxReplyBytesPerIp)) return;
-        w->count += cost;
-        control_send_bytes_ += cost;
-        if (!proven) unproven_send_bytes_ += cost;
-        if (!tx.send_to(to, {text.begin(), text.end()})) {
-            ++send_failures_;
-        }
-    }
+    // What an answer is for. Each kind has its own bytes per second for the whole server, so a rush of
+    // one kind can't stop the others.
+    enum class Answer : std::size_t {
+        Short,     // no larger than the question, so it's no use for flooding someone else
+        Challenge, // slightly larger, and needed before anyone can see a room list
+        Info,      // larger, for an address that hasn't proved anything
+        Proven,    // for an address that answered a challenge
+        Count
+    };
+    struct SendBudget {
+        SteadyTime window{};
+        std::size_t bytes = 0;
+    };
 
-    // Finds or adds the one-second window for an address. When the table is full of live
-    // windows (many addresses at once, often spoofed), new addresses are refused until it
-    // drains, instead of clearing everyone's limits.
-    static IpRateWindow* rate_window(std::unordered_map<std::string, IpRateWindow>& table, const std::string& ip,
-                                     std::chrono::steady_clock::time_point now) {
-        auto it = table.find(ip);
-        if (it == table.end()) {
-            if (table.size() >= kMaxTrackedIps) {
-                std::erase_if(table, [now](const auto& entry) {
-                    return now - entry.second.window_start >= std::chrono::seconds(2);
-                });
-                if (table.size() >= kMaxTrackedIps) return nullptr;
-            }
-            it = table.emplace(ip, IpRateWindow{now, 0, false}).first;
-        }
-        if (now - it->second.window_start >= std::chrono::seconds(1)) {
-            it->second.window_start = now;
-            it->second.count = 0;
-            it->second.warned = false;
-        }
-        return &it->second;
+    void send_text(UdpTransport& tx, const Endpoint& to, const std::string& text, Answer kind = Answer::Short) {
+        const auto now = std::chrono::steady_clock::now();
+        constexpr std::size_t limits[] = {1024 * 1024, 512 * 1024, 64 * 1024, 512 * 1024};
+        // Includes the IPv4 and UDP headers.
+        const std::size_t cost = text.size() + 28;
+        if (kind == Answer::Short && text.size() > question_bytes_) kind = Answer::Info;
+        const auto pool = static_cast<std::size_t>(kind);
+        SendBudget& budget = send_budgets_[pool];
+        if (now - budget.window >= std::chrono::seconds(1)) budget = {now, 0};
+        // The container's own health check always gets an answer. Nobody else can receive at this address.
+        const bool capped = kind != Answer::Info || to.ip != "127.0.0.1";
+        if (capped && cost > limits[pool] - budget.bytes) return;
+        auto& use = reply_counts_.at(to.ip, now);
+        if (cost + use.amount > kMaxReplyBytesPerIp) return;
+        use.amount += static_cast<std::uint32_t>(cost);
+        if (capped) budget.bytes += cost;
+        if (!tx.send_to(to, {text.begin(), text.end()})) ++send_failures_;
     }
 
     static std::string subnet_of(const std::string& ip) {
@@ -445,6 +461,72 @@ private:
             start = bar + 1;
         }
         return out;
+    }
+
+    static std::size_t joined_count(const RelayRoom& room) {
+        return static_cast<std::size_t>(std::count_if(room.routes.begin(), room.routes.end(),
+                                                      [](const auto& entry) { return entry.second.joined; }));
+    }
+
+    static void close_route(RelayRoom& room, std::unordered_map<std::string, RelayClientEntry>::iterator route) {
+        room.host_ids.erase(route->second.host_id);
+        room.routes.erase(route);
+    }
+
+    // 16 bytes that nobody outside can predict, without asking the system for more randomness.
+    std::string random_id() {
+        std::string id;
+        const std::string count = std::to_string(++ids_made_);
+        for (const char half : {'a', 'b'}) {
+            const std::uint64_t part = id_key_(count + half);
+            for (int shift = 0; shift < 64; shift += 8) id.push_back(static_cast<char>(part >> shift & 0xff));
+        }
+        return id;
+    }
+
+    // Whether there's a place for one more room of this game. Hosts that haven't proved their address
+    // can hold three quarters of the places, and give theirs up when they go quiet or when a proven
+    // host needs one. So rooms that nobody really hosts can't keep players from hosting.
+    bool make_place(const std::string& game, bool proven) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto places = [&](std::size_t limit) {
+            return proven ? limit : std::max<std::size_t>(1, limit - limit / 4);
+        };
+        const auto full = [&](std::string_view of, std::size_t limit) {
+            std::size_t all = 0, unproven = 0;
+            for (const auto& [_, room] : rooms_) {
+                if (!of.empty() && room.game != of) continue;
+                ++all;
+                if (!room.proven) ++unproven;
+            }
+            return all >= limit || (!proven && unproven >= places(limit));
+        };
+        const auto free_one = [&](std::string_view of) {
+            auto quietest = rooms_.end();
+            for (auto it = rooms_.begin(); it != rooms_.end(); ++it) {
+                if (it->second.proven || (!of.empty() && it->second.game != of)) continue;
+                if (quietest == rooms_.end() || it->second.last_heartbeat < quietest->second.last_heartbeat) quietest = it;
+            }
+            // Hosts register every 5 seconds, so one that is quiet for 12 has missed two.
+            if (quietest == rooms_.end() ||
+                (!proven && now - quietest->second.last_heartbeat <= std::chrono::seconds(12))) return false;
+            rooms_.erase(quietest);
+            return true;
+        };
+        if (full(game, room_limit(game)) && !free_one(game)) return false;
+        return !full({}, max_rooms_) || free_one({});
+    }
+
+    // Counts another room code that this address tried or registered. Repeating the last one is free,
+    // so waiting for a friend's room costs nothing.
+    bool count_code(const Endpoint& from, const std::string& code) {
+        auto& use = code_counts_.at(from.ip, std::chrono::steady_clock::now());
+        const auto id = static_cast<std::uint32_t>(id_key_(code)) | 1u;
+        if (use.last != id) {
+            use.last = id;
+            ++use.amount;
+        }
+        return use.amount <= max_code_guesses_;
     }
 
     static bool read_player_count(std::string_view input, unsigned& value) {
@@ -559,30 +641,48 @@ private:
         if (!is_valid_room_code(code)) return;
         auto it = rooms_.find(code);
         if (it == rooms_.end()) {
-            if (!request) {
-                check_relay_rate_limit(d.from, 1);
+            if (request) {
+                send_text(transport_, d.from, count_code(d.from, code) ? "PSYRELAY1|NOTFOUND|" + code
+                                                                       : "PSYRELAY1|RATE_LIMIT");
             } else {
-                send_text(transport_, d.from, "PSYRELAY1|NOTFOUND|" + code);
+                check_relay_rate_limit(d.from);
             }
             return;
         }
         auto& room = it->second;
-        const bool from_host = (d.from == room.host_endpoint);
-        if (!request) {
-            const std::size_t scale = from_host ? std::max<std::size_t>(1, room.routes.size()) : 1;
-            if (!check_relay_rate_limit(d.from, scale)) return;
-        }
-        std::string id(p.begin()+6+p[5], p.begin()+22+p[5]);
+        const bool from_host = d.from == room.host_endpoint;
+        // A host sends to every player, so it gets their shares together.
+        if (!request && !check_relay_rate_limit(d.from, from_host ? std::max<std::size_t>(1, room.routes.size()) : 1)) return;
+        const auto id_at = p.begin() + 6 + p[5];
+        const std::string id(id_at, id_at + 16);
         auto& routes = room.routes;
         auto now = std::chrono::steady_clock::now();
+        // The host sees this server's own random ID for each player. When it uses that ID, it really
+        // is at its address. The ID means nothing to the games, and each side only ever sees one.
+        const auto forward = [&](const Endpoint& to, const std::string& as) {
+            auto frame = p;
+            std::copy(as.begin(), as.end(), frame.begin() + 6 + p[5]);
+            return transport_.send_to(to, frame);
+        };
         bool sent = false;
         if (from_host) {
             if (p[4] != 'K' && p[4] != 'D') return;
-            auto route = routes.find(id);
+            const auto known = room.host_ids.find(id);
+            if (known == room.host_ids.end()) return;
+            const auto route = routes.find(known->second);
             if (route == routes.end() || !take_room_relay_budget(room, p.size())) return;
-            sent = transport_.send_to(route->second.endpoint, p);
+            route->second.answered = true;
+            room.proven = true;
+            if (p[4] == 'D' && route->second.talking && !route->second.joined && joined_count(room) < kMaxRoutesPerRoom)
+                route->second.joined = true;
+            sent = forward(route->second.endpoint, route->first);
         } else {
             if (request && !routes.count(id)) {
+                // Counted like a missing room, so the answers don't differ.
+                if (!room.is_public && !count_code(d.from, code)) {
+                    send_text(transport_, d.from, "PSYRELAY1|RATE_LIMIT");
+                    return;
+                }
                 // One address can hold only a few of a room's join slots, so it can't fill them all.
                 std::size_t from_ip = 0;
                 auto quietest = routes.end();
@@ -593,21 +693,37 @@ private:
                 }
                 // Someone who left or lost their connection makes room for the next player there.
                 if (from_ip >= kMaxRoutesPerIpPerRoom && now - quietest->second.last_seen > route_quiet_) {
-                    routes.erase(quietest);
+                    close_route(room, quietest);
                     --from_ip;
                 }
-                if (from_ip >= kMaxRoutesPerIpPerRoom || routes.size() >= kMaxRoutesPerRoom) {
+                const std::size_t joined = joined_count(room);
+                if (from_ip >= kMaxRoutesPerIpPerRoom || joined >= kMaxRoutesPerRoom) {
                     send_text(transport_, d.from, "PSYRELAY1|ROOM_BUSY|" + code);
                     return;
                 }
-                routes.emplace(id, RelayClientEntry{d.from, now});
+                // Unfinished joins can't keep players out: the oldest one makes room.
+                if (routes.size() - joined >= kMaxPendingPerRoom) {
+                    auto oldest = routes.end();
+                    for (auto r = routes.begin(); r != routes.end(); ++r) {
+                        if (!r->second.joined && (oldest == routes.end() || r->second.opened < oldest->second.opened)) oldest = r;
+                    }
+                    close_route(room, oldest);
+                }
+                RelayClientEntry entry{d.from, now};
+                entry.host_id = random_id();
+                entry.opened = ++routes_opened_;
+                room.host_ids[entry.host_id] = id;
+                routes.emplace(id, std::move(entry));
             }
             auto route = routes.find(id);
             if (route == routes.end() || !(route->second.endpoint == d.from)) return;
             if (!request && p[4] != 'R' && p[4] != 'D') return;
+            // A real host answers a join first. Until it does, nothing else is sent to its address.
+            if (!request && !route->second.answered) return;
             route->second.last_seen = now; // still here, even when the room is over its budget
-            if (!take_room_relay_budget(room, p.size())) return;
-            sent = transport_.send_to(room.host_endpoint, p);
+            if (!request) route->second.talking = true;
+            if (!take_player_budget(room, route->second, static_cast<char>(p[4]), p.size())) return;
+            sent = forward(room.host_endpoint, route->second.host_id);
         }
         if (sent) {
             ++relayed_packets_;
@@ -616,42 +732,15 @@ private:
         }
     }
 
-    struct ListProof {
-        std::string token;
-        std::chrono::steady_clock::time_point expires;
-    };
-
     // `fields` counts the command's own fields; the challenge token follows them.
     bool allow_listing(const Endpoint& from, const std::vector<std::string>& parts,
                        std::size_t fields) {
-        const std::string key = from.ip + ":" + std::to_string(from.port);
         const auto now = std::chrono::steady_clock::now();
-        auto existing = list_proofs_.find(key);
-        if (parts.size() == fields + 1) {
-            if (existing == list_proofs_.end() || existing->second.expires <= now ||
-                existing->second.token != parts[fields]) return false;
-            list_proofs_.erase(existing);
-            return true;
+        if (parts.size() == fields + 1) return proof_.check(parts[fields], from.ip, from.port, now);
+        if (parts.size() == fields) {
+            send_text(transport_, from, "PSYRELAY1|LIST_CHALLENGE|" + proof_.token(from.ip, from.port, now),
+                      Answer::Challenge);
         }
-        if (parts.size() != fields) return false;
-        if (existing == list_proofs_.end() || existing->second.expires <= now) {
-            if (list_proofs_.size() >= 512) {
-                std::erase_if(list_proofs_, [now](const auto& entry) {
-                    return entry.second.expires <= now;
-                });
-                if (list_proofs_.size() >= 512) return false;
-            }
-            try {
-                std::ostringstream token;
-                token << random_() << "-" << random_();
-                existing = list_proofs_.insert_or_assign(key, ListProof{
-                    token.str(), now + std::chrono::seconds(3)
-                }).first;
-            } catch (const std::exception&) {
-                return false;
-            }
-        }
-        send_text(transport_, from, "PSYRELAY1|LIST_CHALLENGE|" + existing->second.token);
         return false;
     }
 
@@ -685,7 +774,10 @@ private:
             const std::string& code = parts[2];
             if (!is_valid_room_code(code)) return;
 
-            if (parts.size() != 13 || !valid_public_name(parts[7], 32) || !valid_public_name(parts[10], 48) ||
+            // A host can add an address proof after the last field. See PROVE.
+            const bool proven = parts.size() == 14 && proof_.check(parts[13], dgram.from.ip, dgram.from.port,
+                                                                   std::chrono::steady_clock::now());
+            if ((parts.size() != 13 && !proven) || !valid_public_name(parts[7], 32) || !valid_public_name(parts[10], 48) ||
                 (parts[8] != "0" && parts[8] != "1") || (parts[9] != "0" && parts[9] != "1")) {
                 send_text(transport_, dgram.from, "PSYRELAY1|INVALID_NAME|" + code);
                 return;
@@ -721,12 +813,13 @@ private:
             if (existing != rooms_.end()) {
                 // Only the active owner can refresh a room, and never move it to another game.
                 if (!(existing->second.host_endpoint == dgram.from) || existing->second.game != game) {
-                    send_text(transport_, dgram.from, "PSYRELAY1|TAKEN|" + code);
+                    send_text(transport_, dgram.from, count_code(dgram.from, code) ? "PSYRELAY1|TAKEN|" + code
+                                                                                  : "PSYRELAY1|RATE_LIMIT");
                     return;
                 }
             } else {
-                if (rooms_.size() >= max_rooms_ || count_rooms(game).second >= room_limit(game)) {
-                    send_text(transport_, dgram.from, "PSYRELAY1|FULL");
+                if (!count_code(dgram.from, code)) {
+                    send_text(transport_, dgram.from, "PSYRELAY1|RATE_LIMIT");
                     return;
                 }
                 std::size_t ip_rooms = 0;
@@ -740,9 +833,14 @@ private:
                     send_text(transport_, dgram.from, "PSYRELAY1|RATE_LIMIT");
                     return;
                 }
+                if (!make_place(game, proven)) {
+                    send_text(transport_, dgram.from, "PSYRELAY1|FULL");
+                    return;
+                }
             }
 
             RelayRoom& room = rooms_[code];
+            room.proven = room.proven || proven;
             room.game = game;
             room.version = version;
             room.room_code = code;
@@ -759,6 +857,12 @@ private:
 
             send_text(transport_, dgram.from,
                       "PSYRELAY1|REGISTERED|" + code + "|" + dgram.from.ip + "|" + std::to_string(dgram.from.port));
+            return;
+        }
+
+        // Asks for the proof that a host can add to REGISTER3.
+        if (cmd == "PROVE" && parts.size() == 2) {
+            allow_listing(dgram.from, parts, 2);
             return;
         }
 
@@ -840,7 +944,7 @@ private:
                 reply += "|" + rule.id + ":" + std::to_string(listed) + ":" + std::to_string(total) + ":" +
                          std::to_string(room_limit(rule.id));
             }
-            send_text(transport_, dgram.from, reply, true);
+            send_text(transport_, dgram.from, reply, Answer::Proven);
             return;
         }
 
@@ -871,9 +975,9 @@ private:
                     << room->gamemode << "|" << room->host_level << "|" << room->host_name << "|"
                     << (room->has_password ? "1" : "0") << "|" << room->server_name << "|" << room->version;
                 if (room->host_ping_ms) oss << "|" << room->host_ping_ms;
-                send_text(transport_, dgram.from, oss.str(), true);
+                send_text(transport_, dgram.from, oss.str(), Answer::Proven);
             }
-            send_text(transport_, dgram.from, "PSYRELAY1|LIST_END|" + std::to_string(listed.size()), true);
+            send_text(transport_, dgram.from, "PSYRELAY1|LIST_END|" + std::to_string(listed.size()), Answer::Proven);
         }
     }
 
@@ -934,13 +1038,32 @@ private:
         }
         const std::size_t cost = reply.size() + 28; // with the IPv4 and UDP headers
         if (cost > kMenuBytesPerSec - std::min(menu_window_bytes_, kMenuBytesPerSec)) return;
-        IpRateWindow* w = rate_window(reply_windows_, from.ip, now);
-        if (!w || cost > kMaxReplyBytesPerIp - std::min(w->count, kMaxReplyBytesPerIp)) return;
-        w->count += cost;
+        auto& use = reply_counts_.at(from.ip, now);
+        if (cost + use.amount > kMaxReplyBytesPerIp) return;
+        use.amount += static_cast<std::uint32_t>(cost);
         menu_window_bytes_ += cost;
         if (!transport_.send_to(from, {reply.begin(), reply.end()})) {
             ++send_failures_;
         }
+    }
+
+    // Whether a frame from this player still fits what they may use this second. Nobody can take more
+    // than a quarter of the room's share, or much at all before they have joined.
+    bool take_player_budget(RelayRoom& room, RelayClientEntry& route, char type, std::size_t bytes) {
+        if (type == 'Q') {
+            // An eighth of the server's total is for these, so they can't use up what players need.
+            return (room.join_requests.take(bytes, kJoinRequestBytesPerSec) &&
+                    joins_total_.take(bytes, relay_total_bytes_per_sec_ / 8)) || drop();
+        }
+        // Always enough for one full frame, however low the room's limit is
+        const std::size_t limit = route.joined ? std::max(relay_room_bytes_per_sec_ / 4, kMaxRelayPacketBytes + 128)
+                                               : kPendingRouteBytesPerSec;
+        return (route.sent.take(bytes, limit) || drop()) && take_room_relay_budget(room, bytes);
+    }
+
+    bool drop() {
+        ++relay_rate_limited_drops_;
+        return false;
     }
 
     static bool valid_menu_state(const std::string& state) {
@@ -967,9 +1090,11 @@ private:
             if (is_banned(it->second.host_endpoint.ip)) {
                 it = rooms_.erase(it);
             } else {
-                std::erase_if(it->second.routes, [this](const auto& entry) {
-                    return is_banned(entry.second.endpoint.ip);
-                });
+                for (auto route = it->second.routes.begin(); route != it->second.routes.end();) {
+                    const auto next = std::next(route);
+                    if (is_banned(route->second.endpoint.ip)) close_route(it->second, route);
+                    route = next;
+                }
                 ++it;
             }
         }
@@ -988,49 +1113,36 @@ private:
             if (age > room_ttl_sec_) {
                 it = rooms_.erase(it);
             } else {
-                std::erase_if(it->second.routes, [now](const auto& entry) {
-                    return now - entry.second.last_seen > std::chrono::seconds(30);
-                });
+                for (auto route = it->second.routes.begin(); route != it->second.routes.end();) {
+                    const auto next = std::next(route);
+                    if (now - route->second.last_seen > std::chrono::seconds(30)) close_route(it->second, route);
+                    route = next;
+                }
                 ++it;
             }
         }
     }
 
     bool check_control_rate_limit(const Endpoint& from) {
-        IpRateWindow* w = rate_window(ip_rate_windows_, from.ip, std::chrono::steady_clock::now());
-        if (!w || ++w->count > max_control_per_sec_) {
-            ++rate_limited_drops_;
-            if (w && !w->warned) {
-                w->warned = true;
-                send_text(transport_, from, "PSYRELAY1|RATE_LIMIT");
-            }
-            return false;
+        auto& use = control_counts_.at(from.ip, std::chrono::steady_clock::now());
+        if (++use.amount <= max_control_per_sec_) return true;
+        ++rate_limited_drops_;
+        if (!use.warned) {
+            use.warned = true;
+            send_text(transport_, from, "PSYRELAY1|RATE_LIMIT");
         }
-        return true;
+        return false;
     }
 
     bool check_relay_rate_limit(const Endpoint& from, std::size_t scale = 1) {
-        IpRateWindow* w = rate_window(relay_rate_windows_, from.ip, std::chrono::steady_clock::now());
-        const std::size_t limit = max_relay_per_sec_ * std::max<std::size_t>(1, scale);
-        if (!w || ++w->count > limit) {
-            ++relay_rate_limited_drops_;
-            return false;
-        }
-        return true;
+        if (++relay_counts_.at(from.ip, std::chrono::steady_clock::now()).amount <= max_relay_per_sec_ * scale) return true;
+        ++relay_rate_limited_drops_;
+        return false;
     }
 
     bool take_room_relay_budget(RelayRoom& room, std::size_t bytes) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - room.relay_window >= std::chrono::seconds(1)) {
-            room.relay_window = now;
-            room.relay_window_bytes = 0;
-        }
-        if (bytes > relay_room_bytes_per_sec_ - std::min(room.relay_window_bytes, relay_room_bytes_per_sec_)) {
-            ++relay_rate_limited_drops_;
-            return false;
-        }
-        room.relay_window_bytes += bytes;
-        return true;
+        return (room.relayed.take(bytes, relay_room_bytes_per_sec_) &&
+                relayed_total_.take(bytes, relay_total_bytes_per_sec_ - relay_total_bytes_per_sec_ / 8)) || drop();
     }
 
     void check_hot_reload() {
@@ -1069,7 +1181,7 @@ private:
                         std::cout.flush();
                     }
                 }
-            } else if (banlist_has_mtime_) {
+            } else if (banlist_has_mtime_ && ec == std::errc::no_such_file_or_directory) {
                 banned_ips_.clear();
                 banned_ranges_.clear();
                 banlist_file_size_ = 0;
@@ -1096,7 +1208,7 @@ private:
                         std::cout.flush();
                     }
                 }
-            } else if (blocklist_has_mtime_) {
+            } else if (blocklist_has_mtime_ && ec == std::errc::no_such_file_or_directory) {
                 content_filter_.reset_to_bundled();
                 blocklist_file_size_ = 0;
                 blocklist_has_mtime_ = false;
@@ -1113,9 +1225,13 @@ private:
     std::chrono::steady_clock::time_point menu_window_{};
     std::size_t menu_window_bytes_ = 0;
     std::unordered_map<std::string, RelayRoom> rooms_;
-    std::unordered_map<std::string, IpRateWindow> ip_rate_windows_;
-    std::unordered_map<std::string, IpRateWindow> relay_rate_windows_;
-    std::unordered_map<std::string, IpRateWindow> reply_windows_;
+    AddressCounts control_counts_; // messages
+    AddressCounts relay_counts_;   // frames
+    AddressCounts reply_counts_;   // bytes
+    AddressCounts code_counts_{std::chrono::seconds(60), true}; // different room codes
+    AddressProof proof_;
+    KeyedHash id_key_;
+    std::uint64_t ids_made_ = 0;
     std::unordered_set<std::string> banned_ips_;
     std::vector<IpRange> banned_ranges_;
     std::size_t skipped_bans_ = 0;
@@ -1134,17 +1250,20 @@ private:
     std::string server_label_;
     std::string motd_;
     std::random_device random_;
-    std::unordered_map<std::string, ListProof> list_proofs_;
     bool private_only_ = false;
-    std::chrono::steady_clock::time_point control_send_window_{};
-    std::size_t control_send_bytes_ = 0;
-    std::size_t unproven_send_bytes_ = 0;
+    std::array<SendBudget, static_cast<std::size_t>(Answer::Count)> send_budgets_{};
+    std::size_t question_bytes_ = 0; // size of the datagram being answered
     std::size_t relay_room_bytes_per_sec_ = kDefaultRelayRoomBytesPerSec;
+    std::uint64_t routes_opened_ = 0;
     std::size_t max_rooms_ = kMaxRooms;
     std::chrono::milliseconds route_quiet_{12000}; // games send something every 5 seconds
     std::size_t max_control_per_sec_ = kDefaultControlRatePerSec;
     std::size_t max_relay_per_sec_ = kDefaultRelayRatePerSec;
+    std::size_t max_code_guesses_ = kDefaultCodeGuessesPerMinute;
     float room_ttl_sec_ = 30.0f;
+    std::size_t relay_total_bytes_per_sec_ = kDefaultRelayTotalBytesPerSec;
+    ByteBudget relayed_total_;
+    ByteBudget joins_total_;
     std::chrono::steady_clock::time_point started_at_{std::chrono::steady_clock::now()};
     std::uint64_t relayed_packets_ = 0;
     std::uint64_t rate_limited_drops_ = 0;
