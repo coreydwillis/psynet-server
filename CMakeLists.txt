@@ -9,7 +9,7 @@ endif()
 option(PSYNET_BUILD_TESTS "Build the server tests" ${PSYNET_TOP_LEVEL})
 
 # Games can link psynet::relay to run the server inside their own tests or tools.
-add_library(psynet_relay STATIC src/udp_transport.cpp)
+add_library(psynet_relay STATIC src/udp_transport.cpp src/http_status.cpp)
 add_library(psynet::relay ALIAS psynet_relay)
 target_include_directories(psynet_relay PUBLIC include)
 target_compile_features(psynet_relay PUBLIC cxx_std_20)
