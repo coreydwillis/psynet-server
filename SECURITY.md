@@ -7,6 +7,7 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 ## What the Server Does
 
 - Accepts only the games in `PSYNET_GAMES`, and limits the rooms of each game, each address and the whole server.
+- Listens on IPv4 only in Docker, so every player counts under their own address.
 - Lets only the address that created a room change or remove it. A room can't move to another game.
 - Passes a player's traffic to a host only after the host has answered that player, so the relay can't be pointed at someone who isn't hosting. Unfinished joins can't fill a room, and one player can't use all of its traffic.
 - Never puts a host's address in a PsyNet 2 room list.
@@ -20,7 +21,7 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 
 ## Updates
 
-`psynet update` installs the newest version tag from the GitHub repository this folder was cloned from, over HTTPS, and only when you run it. It refuses a rewritten history. Tags aren't signed, so your server trusts whoever can push to that repository.
+`psynet update` installs the newest version tag from the GitHub repository this folder was cloned from, over HTTPS, and only when you run it. It refuses a rewritten history. Tags aren't signed, so your server trusts whoever can push to that repository. If you run your own copy, protect its `main` branch and `v*` tags.
 
 ## What It Doesn't Do
 
