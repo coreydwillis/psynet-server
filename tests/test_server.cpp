@@ -130,8 +130,11 @@ void test_rooms_stay_in_their_game() {
 
     const std::string json = server.build_status_json();
     CHECK(has(json, "\"game\": \"dcote\", \"version\": 7"));
-    CHECK(has(json, "{\"id\": \"dcote\", \"public_rooms\": 1, \"total_rooms\": 2, \"max_rooms\": 128}"));
+    CHECK(has(json, "{\"id\": \"dcote\", \"name\": \"Call of Cthulhu: Dark Corners of the Earth\", \"public_rooms\": 1, \"total_rooms\": 2, \"max_rooms\": 128}"));
     CHECK(!has(json, "INNS-2"));
+    CHECK(find_known_game("psychonauts") != nullptr && game_display_name("psychonauts") == "Psychonauts");
+    CHECK(find_known_game("dcote") != nullptr && find_known_game("custom_game") == nullptr);
+    CHECK(game_display_name("custom_game") == "custom_game");
 }
 
 void test_server_for_one_game() {

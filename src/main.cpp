@@ -441,6 +441,12 @@ int main(int argc, char** argv) {
         std::cout << " " << rule.id << " (up to " << server.room_limit(rule.id) << " rooms)";
     }
     std::cout << "\n";
+    for (const auto& rule : server.games()) {
+        if (!psynet::find_known_game(rule.id)) {
+            std::cerr << "[psynet] Warning: game '" << rule.id
+                      << "' is not in the built-in registry (games.json); serving it anyway\n";
+        }
+    }
     if (!server.motd().empty()) {
         std::cout << "[psynet] MOTD: " << server.motd() << "\n";
     }

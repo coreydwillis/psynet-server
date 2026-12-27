@@ -9,7 +9,7 @@ Messages are UDP datagrams to port 27779. Directory messages are UTF-8 text with
 3. Use your own key-exchange context or protocol check in the game's traffic. Then a player who types another game's room code is refused cleanly.
 4. Ask server operators to add the ID to `PSYNET_GAMES`.
 
-IDs in use: `psychonauts`, `dcote`.
+IDs in use are listed in the shared [`games.json`](../games.json) registry (`psychonauts`, `dcote`), along with their display names, protocol versions, and project links. Launchers can fetch `games.json` to map IDs to display names. `current_protocol_version` is the newest release's number, and `min_protocol_version` is the oldest one that can still play with it. When a game raises its number, change it in `games.json` and `include/psynet/game_registry.h`.
 
 ## Register a Room
 
