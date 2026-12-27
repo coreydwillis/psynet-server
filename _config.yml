@@ -21,6 +21,8 @@ nav:
         url: "/SECURITY.html"
   - heading: "Build a Client"
     links:
+      - name: "Your Own Game or Version"
+        url: "/CONTRIBUTING.html"
       - name: "Protocol"
         url: "/docs/protocol.html"
       - name: "Releases"

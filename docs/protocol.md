@@ -4,6 +4,8 @@ Messages are UDP datagrams to port 27779. Directory messages are UTF-8 text with
 
 ## Adding a Game
 
+[Your Own Game or Version](../CONTRIBUTING.md) has the whole way, from trying a game on your own server to adding it here. In short:
+
 1. Pick an ID: 1 to 16 characters from `a-z`, `0-9`, `-` and `_`.
 2. Register rooms with `REGISTER3` and list them with `LIST3`, using that ID.
 3. Use your own key-exchange context or protocol check in the game's traffic. Then a player who types another game's room code is refused cleanly.
