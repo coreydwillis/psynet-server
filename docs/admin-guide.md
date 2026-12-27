@@ -110,8 +110,8 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 | `PSYNET_RELAY_TOTAL_KBPS` | `65536` | Relayed traffic for all rooms together, in KiB a second. Lower it if your provider charges for traffic |
 | `PSYNET_NAME` | `PsyNet 2 Community` | Server name shown to players |
 | `PSYNET_MOTD` | none | Message shown to players |
-| `PSYNET_NAME_<game>` | falls back to `PSYNET_NAME` | Per-game display name returned by `PING\|<game>` (e.g. `PSYNET_NAME_dcote`) |
-| `PSYNET_MOTD_<game>` | falls back to `PSYNET_MOTD` | Per-game message of the day returned by `PING\|<game>` (e.g. `PSYNET_MOTD_dcote`) |
+| `PSYNET_NAME_<game>` | falls back to `PSYNET_NAME` | Per-game display name returned by `PING\|<game>` (e.g. `PSYNET_NAME_dcote`). `compose.yaml` forwards `psychonauts` and `dcote`; for custom game IDs in Docker, add them in `compose.override.yaml` |
+| `PSYNET_MOTD_<game>` | falls back to `PSYNET_MOTD` | Per-game message of the day returned by `PING\|<game>` (e.g. `PSYNET_MOTD_dcote`). Forwarded in `compose.yaml` for `psychonauts` and `dcote` |
 | `PSYNET_PRIVATE_ONLY` | `0` | `1` hides every room from the lists |
 | `PSYNET_ADMIN_DIR` | `./admin` | Folder with the ban and name lists |
 
