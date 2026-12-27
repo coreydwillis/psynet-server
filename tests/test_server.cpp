@@ -633,13 +633,23 @@ void test_content_filter_hardening() {
     CHECK(filter.contains_blocked("b!tch"));
     CHECK(filter.contains_blocked("shit!"));
 
-    // Non-false-positives
+    // Non-false-positives (including supportive and everyday gaming names)
     CHECK(!filter.contains_blocked("class"));
     CHECK(!filter.contains_blocked("Scunthorpe"));
     CHECK(!filter.contains_blocked("bass"));
     CHECK(!filter.contains_blocked("Niger"));
     CHECK(!filter.contains_blocked("hello!"));
     CHECK(!filter.contains_blocked("Psychonauts Coop Lobby"));
+    CHECK(!filter.contains_blocked("Trans Pride"));
+    CHECK(!filter.contains_blocked("Trans Rights"));
+    CHECK(!filter.contains_blocked("Booby Trap"));
+    CHECK(!filter.contains_blocked("Transformer"));
+
+    // Anti-trans hate-speech phrases and plurals are blocked (including obfuscated forms)
+    CHECK(filter.contains_blocked("anti trans"));
+    CHECK(filter.contains_blocked("kill all trans"));
+    CHECK(filter.contains_blocked("tr\xC3\xA4nnies"));
+    CHECK(filter.contains_blocked("tr00ns"));
 
     // Updating the blocklist immediately evicts matching active rooms and hides matching active menu players.
     RelayServer server;
