@@ -1,0 +1,68 @@
+name: Publish Container Images
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push psynet-server and psynet-stun images
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          SERVER_IMG="ghcr.io/${OWNER_LOWER}/psynet-server"
+          STUN_IMG="ghcr.io/${OWNER_LOWER}/psynet-stun"
+          TAG="${REF_NAME}"
+
+          docker build -f docker/Dockerfile.server \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${SHA}" \
+            --label "org.opencontainers.image.version=${TAG}" \
+            -t "${SERVER_IMG}:${TAG}" .
+
+          docker build -f docker/Dockerfile.stun \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${SHA}" \
+            --label "org.opencontainers.image.version=${TAG}" \
+            -t "${STUN_IMG}:${TAG}" .
+
+          docker push "${SERVER_IMG}:${TAG}"
+          docker push "${STUN_IMG}:${TAG}"
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            docker tag "${SERVER_IMG}:${TAG}" "${SERVER_IMG}:latest"
+            docker tag "${STUN_IMG}:${TAG}" "${STUN_IMG}:latest"
+            docker push "${SERVER_IMG}:latest"
+            docker push "${STUN_IMG}:latest"
+          fi
+
+          SERVER_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${SERVER_IMG}:${TAG}")
+          STUN_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${STUN_IMG}:${TAG}")
+          {
+            echo "### Published Container Images (${TAG})"
+            echo "- \`${SERVER_DIGEST}\`"
+            echo "- \`${STUN_DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

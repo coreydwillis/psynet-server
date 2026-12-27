@@ -5,6 +5,7 @@
 
 #include "psynet/address_limits.h"
 #include "psynet/content_filter.h"
+#include "psynet/game_registry.h"
 #include "psynet/games.h"
 #include "psynet/udp_transport.h"
 
@@ -357,7 +358,9 @@ public:
             << "  \"games\": [";
         for (std::size_t i = 0; i < games_.size(); ++i) {
             const auto [listed, total] = count_rooms(games_[i].id);
-            oss << (i ? ", " : "") << "{\"id\": \"" << games_[i].id << "\", \"public_rooms\": " << listed
+            oss << (i ? ", " : "") << "{\"id\": \"" << games_[i].id
+                << "\", \"name\": \"" << escape_json(std::string(game_display_name(games_[i].id)))
+                << "\", \"public_rooms\": " << listed
                 << ", \"total_rooms\": " << total << ", \"max_rooms\": " << room_limit(games_[i].id) << "}";
         }
         oss << "],\n"
