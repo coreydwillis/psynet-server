@@ -351,7 +351,8 @@ public:
             << "  \"total_players\": " << total_players << ",\n"
             << "  \"relayed_packets\": " << relayed_packets_ << ",\n"
             << "  \"relayed_bytes\": " << relayed_bytes_ << ",\n"
-            << "  \"rate_limited_drops\": " << (rate_limited_drops_ + relay_rate_limited_drops_ + room_budget_drops_) << ",\n"
+            << "  \"rate_limited_drops\": " << (rate_limited_drops_ + relay_rate_limited_drops_) << ",\n"
+            << "  \"room_budget_drops\": " << room_budget_drops_ << ",\n"
             << "  \"banned_ips\": " << banned_ip_count() << ",\n"
             << "  \"games\": [";
         for (std::size_t i = 0; i < games_.size(); ++i) {

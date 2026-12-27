@@ -263,12 +263,12 @@ bool HttpStatusServer::poll_once() {
             if (n > 0) {
                 active = true;
                 it->req.append(buf, static_cast<std::size_t>(n));
-                if (it->req.find("\r\n\r\n") != std::string::npos ||
-                    it->req.find("\n\n") != std::string::npos) {
-                    it->resp = build_response(it->req);
-                } else if (it->req.size() > kMaxRequestBytes) {
+                if (it->req.size() > kMaxRequestBytes) {
                     it->resp = make_http_response("413 Payload Too Large", "text/plain; charset=utf-8",
                                                   "request too large\n", false);
+                } else if (it->req.find("\r\n\r\n") != std::string::npos ||
+                           it->req.find("\n\n") != std::string::npos) {
+                    it->resp = build_response(it->req);
                 }
             } else if (n == 0) {
                 close_now = true;
