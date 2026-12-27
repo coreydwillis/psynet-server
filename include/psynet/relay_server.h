@@ -86,12 +86,16 @@ public:
     static constexpr std::size_t kMaxControlPacketBytes = 512;
     static constexpr std::size_t kMaxRelayPacketBytes = 2048;
 
+    static constexpr std::size_t kMaxBanlistEntries = 20000;
+    static constexpr std::size_t kMaxBanlistFileBytes = 512 * 1024;
+
     bool start(std::uint16_t port = kDefaultPort) {
         started_at_ = std::chrono::steady_clock::now();
         relayed_packets_ = 0;
         rate_limited_drops_ = 0;
         relay_rate_limited_drops_ = 0;
         oversized_drops_ = 0;
+        send_failures_ = 0;
         ip_rate_windows_.clear();
         relay_rate_windows_.clear();
         reply_windows_.clear();
@@ -112,6 +116,8 @@ public:
         list_proofs_.clear();
     }
 
+    bool wait_readable(int timeout_ms) { return transport_.wait_readable(timeout_ms); }
+
     std::uint16_t local_port() const { return transport_.local_port(); }
     std::size_t active_room_count() const { return rooms_.size(); }
     std::size_t menu_player_count() const { return menu_.size(); }
@@ -119,6 +125,7 @@ public:
     std::uint64_t rate_limited_drop_count() const { return rate_limited_drops_; }
     std::uint64_t relay_rate_limited_drop_count() const { return relay_rate_limited_drops_; }
     std::uint64_t oversized_drop_count() const { return oversized_drops_; }
+    std::uint64_t send_failure_count() const { return send_failures_; }
 
     void set_room_ttl_seconds(float ttl_sec) { room_ttl_sec_ = ttl_sec; }
     void set_route_quiet_time(std::chrono::milliseconds time) { route_quiet_ = time; }
@@ -157,8 +164,11 @@ public:
         blocklist_path_ = path;
         std::error_code ec;
         const auto mtime = std::filesystem::last_write_time(path, ec);
+        std::error_code ec_sz;
+        const auto fsize = std::filesystem::file_size(path, ec_sz);
         if (!ec) {
             blocklist_mtime_ = mtime;
+            blocklist_file_size_ = ec_sz ? 0 : fsize;
             blocklist_has_mtime_ = true;
         } else {
             blocklist_has_mtime_ = false;
@@ -166,22 +176,24 @@ public:
         return content_filter_.load_from_file(path);
     }
     void set_private_only(bool value) { private_only_ = value; }
-    void load_blocklist_text(const std::string& text) { content_filter_.load_from_text(text); }
+    void load_blocklist_text(const std::string& text) { content_filter_.load_extra_text(text); }
     std::size_t blocklist_size() const { return content_filter_.size(); }
 
     bool load_ip_banlist_file(const std::string& path) {
         banlist_path_ = path;
         std::error_code ec;
         const auto mtime = std::filesystem::last_write_time(path, ec);
+        std::error_code ec_sz;
+        const auto fsize = std::filesystem::file_size(path, ec_sz);
         if (!ec) {
             banlist_mtime_ = mtime;
+            banlist_file_size_ = ec_sz ? 0 : fsize;
             banlist_has_mtime_ = true;
         } else {
             banlist_has_mtime_ = false;
         }
-        std::ifstream in(path);
-        if (!in.is_open()) return false;
-        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string text;
+        if (!read_bounded_file(path, kMaxBanlistFileBytes, text)) return false;
         load_ip_banlist_text(text);
         return true;
     }
@@ -189,7 +201,7 @@ public:
     void load_ip_banlist_text(const std::string& text) {
         banned_ips_.clear();
         std::size_t pos = 0;
-        while (pos < text.size()) {
+        while (pos < text.size() && banned_ips_.size() < kMaxBanlistEntries) {
             const std::size_t nl = text.find('\n', pos);
             std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
             const std::size_t hash = line.find('#');
@@ -201,23 +213,32 @@ public:
                 const std::size_t sp = entry.find_first_of(" \t");
                 if (sp != std::string::npos) entry = entry.substr(0, sp);
                 if (!entry.empty()) {
-                    banned_ips_.insert(entry);
+                    const std::string canonical = UdpTransport::canonicalize_ipv4(entry);
+                    if (!canonical.empty()) {
+                        banned_ips_.insert(canonical);
+                    }
                 }
             }
             if (nl == std::string::npos) break;
             pos = nl + 1;
         }
+        evict_banned_sessions();
     }
 
     void ban_ip(const std::string& ip) {
         const std::size_t first = ip.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) return;
         const std::size_t last = ip.find_last_not_of(" \t\r\n");
-        banned_ips_.insert(ip.substr(first, last - first + 1));
+        const std::string trimmed = ip.substr(first, last - first + 1);
+        const std::string canonical = UdpTransport::canonicalize_ipv4(trimmed);
+        if (canonical.empty()) return;
+        banned_ips_.insert(canonical);
+        evict_banned_sessions();
     }
 
     void unban_ip(const std::string& ip) {
-        banned_ips_.erase(ip);
+        const std::string canonical = UdpTransport::canonicalize_ipv4(ip);
+        banned_ips_.erase(canonical.empty() ? ip : canonical);
     }
 
     std::size_t banned_ip_count() const { return banned_ips_.size(); }
@@ -373,7 +394,9 @@ private:
         w->count += cost;
         control_send_bytes_ += cost;
         if (!proven) unproven_send_bytes_ += cost;
-        tx.send_to(to, {text.begin(), text.end()});
+        if (!tx.send_to(to, {text.begin(), text.end()})) {
+            ++send_failures_;
+        }
     }
 
     // Finds or adds the one-second window for an address. When the table is full of live
@@ -470,23 +493,33 @@ private:
             p[5] > 32 || p.size() < 22u + p[5]) return;
         const bool request = p[4] == 'Q';
         if (request && p.size() != 22u + p[5]) return;
-        if (request ? !check_control_rate_limit(d.from) : !check_relay_rate_limit(d.from)) return;
+        if (request && !check_control_rate_limit(d.from)) return;
         std::string code(p.begin()+6, p.begin()+6+p[5]);
         if (!is_valid_room_code(code)) return;
         auto it = rooms_.find(code);
         if (it == rooms_.end()) {
-            if (request) send_text(transport_, d.from, "PSYRELAY1|NOTFOUND|" + code);
+            if (!request) {
+                check_relay_rate_limit(d.from, 1);
+            } else {
+                send_text(transport_, d.from, "PSYRELAY1|NOTFOUND|" + code);
+            }
             return;
         }
         auto& room = it->second;
+        const bool from_host = (d.from == room.host_endpoint);
+        if (!request) {
+            const std::size_t scale = from_host ? std::max<std::size_t>(1, room.routes.size()) : 1;
+            if (!check_relay_rate_limit(d.from, scale)) return;
+        }
         std::string id(p.begin()+6+p[5], p.begin()+22+p[5]);
         auto& routes = room.routes;
         auto now = std::chrono::steady_clock::now();
-        if (d.from == room.host_endpoint) {
+        bool sent = false;
+        if (from_host) {
             if (p[4] != 'K' && p[4] != 'D') return;
             auto route = routes.find(id);
             if (route == routes.end() || !take_room_relay_budget(room, p.size())) return;
-            transport_.send_to(route->second.endpoint, p);
+            sent = transport_.send_to(route->second.endpoint, p);
         } else {
             if (request && !routes.count(id)) {
                 // One address can hold only a few of a room's join slots, so it can't fill them all.
@@ -513,9 +546,13 @@ private:
             if (!request && p[4] != 'R' && p[4] != 'D') return;
             route->second.last_seen = now; // still here, even when the room is over its budget
             if (!take_room_relay_budget(room, p.size())) return;
-            transport_.send_to(room.host_endpoint, p);
+            sent = transport_.send_to(room.host_endpoint, p);
         }
-        ++relayed_packets_;
+        if (sent) {
+            ++relayed_packets_;
+        } else {
+            ++send_failures_;
+        }
     }
 
     struct ListProof {
@@ -753,22 +790,27 @@ private:
             }
             // The challenge means a spoofed address can't be flooded with rooms.
             if (!allow_listing(dgram.from, parts, 3)) return;
-            std::size_t sent = 0;
+            std::vector<const RelayRoom*> listed;
+            listed.reserve(rooms_.size());
             for (const auto& [_, room] : rooms_) {
-                if (!room.is_public || room.game != game) continue;
-                if (sent >= kMaxListResults) break;
+                if (room.is_public && room.game == game) listed.push_back(&room);
+            }
+            std::sort(listed.begin(), listed.end(), [](const RelayRoom* a, const RelayRoom* b) {
+                return a->last_heartbeat > b->last_heartbeat;
+            });
+            if (listed.size() > kMaxListResults) listed.resize(kMaxListResults);
+            for (const RelayRoom* room : listed) {
                 std::ostringstream oss;
                 // The host's address is never shown
-                oss << "PSYRELAY1|LOBBY|" << room.room_code << "|0.0.0.0|27777|"
-                    << static_cast<unsigned>(room.player_count) << "|"
-                    << static_cast<unsigned>(room.max_players) << "|"
-                    << room.gamemode << "|" << room.host_level << "|" << room.host_name << "|"
-                    << (room.has_password ? "1" : "0") << "|" << room.server_name << "|" << room.version;
-                if (room.host_ping_ms) oss << "|" << room.host_ping_ms;
+                oss << "PSYRELAY1|LOBBY|" << room->room_code << "|0.0.0.0|27777|"
+                    << static_cast<unsigned>(room->player_count) << "|"
+                    << static_cast<unsigned>(room->max_players) << "|"
+                    << room->gamemode << "|" << room->host_level << "|" << room->host_name << "|"
+                    << (room->has_password ? "1" : "0") << "|" << room->server_name << "|" << room->version;
+                if (room->host_ping_ms) oss << "|" << room->host_ping_ms;
                 send_text(transport_, dgram.from, oss.str(), true);
-                ++sent;
             }
-            send_text(transport_, dgram.from, "PSYRELAY1|LIST_END|" + std::to_string(sent), true);
+            send_text(transport_, dgram.from, "PSYRELAY1|LIST_END|" + std::to_string(listed.size()), true);
         }
     }
 
@@ -795,9 +837,15 @@ private:
                 return entry.first.compare(0, from.ip.size() + 1, from.ip + ":") == 0;
             });
             if (menu_.size() >= kMaxMenuPlayers || static_cast<std::size_t>(from_ip) >= kMaxMenuPlayersPerIp) return;
+            std::string generated_id;
+            try {
+                generated_id = std::to_string(random_());
+            } catch (const std::exception&) {
+                return;
+            }
             it = menu_.emplace(key, MenuPlayer{}).first;
             it->second.joined = ++menu_joins_;
-            it->second.id = std::to_string(random_());
+            it->second.id = std::move(generated_id);
         }
         MenuPlayer& me = it->second;
         me.game = parts[2];
@@ -823,14 +871,49 @@ private:
         }
         const std::size_t cost = reply.size() + 28; // with the IPv4 and UDP headers
         if (cost > kMenuBytesPerSec - std::min(menu_window_bytes_, kMenuBytesPerSec)) return;
+        IpRateWindow* w = rate_window(reply_windows_, from.ip, now);
+        if (!w || cost > kMaxReplyBytesPerIp - std::min(w->count, kMaxReplyBytesPerIp)) return;
+        w->count += cost;
         menu_window_bytes_ += cost;
-        transport_.send_to(from, {reply.begin(), reply.end()});
+        if (!transport_.send_to(from, {reply.begin(), reply.end()})) {
+            ++send_failures_;
+        }
     }
 
     static bool valid_menu_state(const std::string& state) {
         return state.size() <= kMaxMenuState && std::all_of(state.begin(), state.end(), [](unsigned char c) {
             return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
                    c == ',' || c == '.' || c == '-' || c == '_' || c == ':';
+        });
+    }
+
+    static bool read_bounded_file(const std::string& path, std::size_t max_bytes, std::string& out) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in.is_open()) return false;
+        std::string text(max_bytes + 1, '\0');
+        in.read(text.data(), static_cast<std::streamsize>(text.size()));
+        if (in.bad() || in.gcount() == static_cast<std::streamsize>(text.size())) return false;
+        text.resize(static_cast<std::size_t>(in.gcount()));
+        out = std::move(text);
+        return true;
+    }
+
+    void evict_banned_sessions() {
+        if (banned_ips_.empty()) return;
+        for (auto it = rooms_.begin(); it != rooms_.end();) {
+            if (banned_ips_.count(it->second.host_endpoint.ip) > 0) {
+                it = rooms_.erase(it);
+            } else {
+                std::erase_if(it->second.routes, [this](const auto& entry) {
+                    return banned_ips_.count(entry.second.endpoint.ip) > 0;
+                });
+                ++it;
+            }
+        }
+        std::erase_if(menu_, [this](const auto& entry) {
+            const std::size_t colon = entry.first.rfind(':');
+            const std::string ip = (colon == std::string::npos) ? entry.first : entry.first.substr(0, colon);
+            return banned_ips_.count(ip) > 0;
         });
     }
 
@@ -863,9 +946,10 @@ private:
         return true;
     }
 
-    bool check_relay_rate_limit(const Endpoint& from) {
+    bool check_relay_rate_limit(const Endpoint& from, std::size_t scale = 1) {
         IpRateWindow* w = rate_window(relay_rate_windows_, from.ip, std::chrono::steady_clock::now());
-        if (!w || ++w->count > max_relay_per_sec_) {
+        const std::size_t limit = max_relay_per_sec_ * std::max<std::size_t>(1, scale);
+        if (!w || ++w->count > limit) {
             ++relay_rate_limited_drops_;
             return false;
         }
@@ -896,12 +980,15 @@ private:
             std::error_code ec;
             const auto mtime = std::filesystem::last_write_time(banlist_path_, ec);
             if (!ec) {
-                if (!banlist_has_mtime_ || mtime != banlist_mtime_) {
-                    std::ifstream in(banlist_path_);
-                    if (in.is_open()) {
-                        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                std::error_code ec_sz;
+                const auto fsize = std::filesystem::file_size(banlist_path_, ec_sz);
+                const std::uintmax_t sz = ec_sz ? 0 : fsize;
+                if (!banlist_has_mtime_ || mtime != banlist_mtime_ || sz != banlist_file_size_) {
+                    std::string text;
+                    if (read_bounded_file(banlist_path_, kMaxBanlistFileBytes, text)) {
                         load_ip_banlist_text(text);
                         banlist_mtime_ = mtime;
+                        banlist_file_size_ = sz;
                         banlist_has_mtime_ = true;
                         std::cout << "[psynet] Hot-reloaded IP banlist (" << banned_ips_.size()
                                   << " entries) from " << banlist_path_ << "\n";
@@ -910,6 +997,7 @@ private:
                 }
             } else if (banlist_has_mtime_) {
                 banned_ips_.clear();
+                banlist_file_size_ = 0;
                 banlist_has_mtime_ = false;
                 std::cout << "[psynet] IP banlist file removed; cleared active IP bans (0 entries)\n";
                 std::cout.flush();
@@ -920,15 +1008,26 @@ private:
             std::error_code ec;
             const auto mtime = std::filesystem::last_write_time(blocklist_path_, ec);
             if (!ec) {
-                if (!blocklist_has_mtime_ || mtime != blocklist_mtime_) {
+                std::error_code ec_sz;
+                const auto fsize = std::filesystem::file_size(blocklist_path_, ec_sz);
+                const std::uintmax_t sz = ec_sz ? 0 : fsize;
+                if (!blocklist_has_mtime_ || mtime != blocklist_mtime_ || sz != blocklist_file_size_) {
                     if (content_filter_.load_from_file(blocklist_path_)) {
                         blocklist_mtime_ = mtime;
+                        blocklist_file_size_ = sz;
                         blocklist_has_mtime_ = true;
                         std::cout << "[psynet] Hot-reloaded word blocklist (" << content_filter_.size()
                                   << " entries) from " << blocklist_path_ << "\n";
                         std::cout.flush();
                     }
                 }
+            } else if (blocklist_has_mtime_) {
+                content_filter_.reset_to_bundled();
+                blocklist_file_size_ = 0;
+                blocklist_has_mtime_ = false;
+                std::cout << "[psynet] Word blocklist file removed; reverted to bundled list ("
+                          << content_filter_.size() << " entries)\n";
+                std::cout.flush();
             }
         }
     }
@@ -947,9 +1046,11 @@ private:
     std::vector<GameRule> games_{{"psychonauts", 0}};
     std::string banlist_path_;
     std::filesystem::file_time_type banlist_mtime_{};
+    std::uintmax_t banlist_file_size_ = 0;
     bool banlist_has_mtime_ = false;
     std::string blocklist_path_;
     std::filesystem::file_time_type blocklist_mtime_{};
+    std::uintmax_t blocklist_file_size_ = 0;
     bool blocklist_has_mtime_ = false;
     std::chrono::steady_clock::time_point last_reload_check_{std::chrono::steady_clock::now()};
     std::string server_label_;
@@ -971,6 +1072,7 @@ private:
     std::uint64_t rate_limited_drops_ = 0;
     std::uint64_t relay_rate_limited_drops_ = 0;
     std::uint64_t oversized_drops_ = 0;
+    std::uint64_t send_failures_ = 0;
 };
 
 } // namespace psynet

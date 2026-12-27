@@ -29,6 +29,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
     logging: *logging
   stun:
     build:
@@ -37,6 +39,11 @@ services:
     restart: unless-stopped
     ports:
       - "3478:3478/udp"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
     logging: *logging

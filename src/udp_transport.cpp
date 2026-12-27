@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -38,7 +39,7 @@ void ensure_winsock() {
 
 } // namespace
 
-UdpTransport::UdpTransport() {
+UdpTransport::UdpTransport() : recv_buf_(65535) {
 #ifdef _WIN32
     ensure_winsock();
 #endif
@@ -86,9 +87,15 @@ bool UdpTransport::bind(std::uint16_t port) {
 #ifdef _WIN32
     BOOL exclusive = TRUE;
     ::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+    int buf_bytes = 2 * 1024 * 1024;
+    ::setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buf_bytes), sizeof(buf_bytes));
+    ::setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buf_bytes), sizeof(buf_bytes));
 #else
     int reuse = 1;
     ::setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    int buf_bytes = 2 * 1024 * 1024;
+    ::setsockopt(s, SOL_SOCKET, SO_RCVBUF, &buf_bytes, sizeof(buf_bytes));
+    ::setsockopt(s, SOL_SOCKET, SO_SNDBUF, &buf_bytes, sizeof(buf_bytes));
 #endif
 
     sockaddr_in addr{};
@@ -170,19 +177,21 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         return false;
     }
 
-    std::vector<std::uint8_t> buf(65535);
     for (int attempts = 0; attempts < 8; ++attempts) {
         sockaddr_in src{};
 #ifdef _WIN32
         int src_len = sizeof(src);
         int n = ::recvfrom(static_cast<SOCKET>(sock_),
-                           reinterpret_cast<char*>(buf.data()),
-                           static_cast<int>(buf.size()),
+                           reinterpret_cast<char*>(recv_buf_.data()),
+                           static_cast<int>(recv_buf_.size()),
                            0,
                            reinterpret_cast<sockaddr*>(&src),
                            &src_len);
-        if (n <= 0) {
-            if (n < 0 && ::WSAGetLastError() == WSAEMSGSIZE) {
+        if (n == 0) {
+            continue;
+        }
+        if (n < 0) {
+            if (::WSAGetLastError() == WSAEMSGSIZE) {
                 continue;
             }
             return false;
@@ -190,13 +199,16 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
 #else
         socklen_t src_len = sizeof(src);
         ssize_t n = ::recvfrom(static_cast<int>(sock_),
-                               buf.data(),
-                               buf.size(),
+                               recv_buf_.data(),
+                               recv_buf_.size(),
                                0,
                                reinterpret_cast<sockaddr*>(&src),
                                &src_len);
-        if (n <= 0) {
-            if (n < 0 && errno == EINTR) {
+        if (n == 0) {
+            continue;
+        }
+        if (n < 0) {
+            if (errno == EINTR) {
                 continue;
             }
             return false;
@@ -207,26 +219,62 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         ::inet_ntop(AF_INET, &src.sin_addr, ip_str, sizeof(ip_str));
         out.from.ip = ip_str;
         out.from.port = ntohs(src.sin_port);
-        out.payload.assign(buf.begin(), buf.begin() + n);
+        out.payload.assign(recv_buf_.begin(), recv_buf_.begin() + n);
         return true;
     }
     return false;
+}
+
+bool UdpTransport::wait_readable(int timeout_ms) {
+    if (!is_open()) {
+        return false;
+    }
+#ifdef _WIN32
+    WSAPOLLFD pfd{};
+    pfd.fd = static_cast<SOCKET>(sock_);
+    pfd.events = POLLRDNORM;
+    return ::WSAPoll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLRDNORM) != 0;
+#else
+    pollfd pfd{};
+    pfd.fd = static_cast<int>(sock_);
+    pfd.events = POLLIN;
+    return ::poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLIN) != 0;
+#endif
+}
+
+std::string UdpTransport::canonicalize_ipv4(const std::string& ip) {
+    std::size_t start = 0;
+    while (start < ip.size() && (ip[start] == ' ' || ip[start] == '\t' || ip[start] == '\r' || ip[start] == '\n')) {
+        ++start;
+    }
+    std::size_t end = ip.size();
+    while (end > start && (ip[end - 1] == ' ' || ip[end - 1] == '\t' || ip[end - 1] == '\r' || ip[end - 1] == '\n')) {
+        --end;
+    }
+    if (start == end) {
+        return {};
+    }
+    const std::string trimmed = ip.substr(start, end - start);
+#ifdef _WIN32
+    ensure_winsock();
+#endif
+    in_addr direct{};
+    if (::inet_pton(AF_INET, trimmed.c_str(), &direct) != 1) {
+        return {};
+    }
+    char ip_str[INET_ADDRSTRLEN] = {};
+    if (::inet_ntop(AF_INET, &direct, ip_str, sizeof(ip_str))) {
+        return std::string(ip_str);
+    }
+    return {};
 }
 
 std::string UdpTransport::resolve_ipv4(const std::string& host_or_ip) {
     if (host_or_ip.empty()) {
         return {};
     }
-#ifdef _WIN32
-    ensure_winsock();
-#endif
-    in_addr direct{};
-    if (::inet_pton(AF_INET, host_or_ip.c_str(), &direct) == 1) {
-        char ip_str[INET_ADDRSTRLEN] = {};
-        if (::inet_ntop(AF_INET, &direct, ip_str, sizeof(ip_str))) {
-            return std::string(ip_str);
-        }
-        return host_or_ip;
+    if (const std::string direct = canonicalize_ipv4(host_or_ip); !direct.empty()) {
+        return direct;
     }
 
     // Reject bare numeric strings (such as a port number accidentally entered as a host)
