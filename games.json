@@ -4,15 +4,15 @@
     {
       "id": "psychonauts",
       "name": "Psychonauts",
-      "min_protocol_version": 1,
-      "current_protocol_version": 7,
+      "min_protocol_version": 5,
+      "current_protocol_version": 5,
       "project_url": "https://github.com/coreydwillis/brain-tumbler"
     },
     {
       "id": "dcote",
       "name": "Call of Cthulhu: Dark Corners of the Earth",
-      "min_protocol_version": 1,
-      "current_protocol_version": 7,
+      "min_protocol_version": 12,
+      "current_protocol_version": 12,
       "project_url": "https://github.com/coreydwillis/DCotE-Launcher"
     }
   ]

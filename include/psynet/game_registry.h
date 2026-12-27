@@ -15,9 +15,11 @@ struct KnownGame {
 };
 
 // Built-in game registry mirrored from games.json at the repository root.
+// The numbers come from kProtocolVersion in Brain Tumbler's src/net/packet.h and MP_VERSION in DCotE Launcher's
+// src/multiplayer/mp_net.h. Both games only let players with the same number play together, so min and current match.
 inline constexpr std::array<KnownGame, 2> kKnownGames = {{
-    {"psychonauts", "Psychonauts", 1, 7, "https://github.com/coreydwillis/brain-tumbler"},
-    {"dcote", "Call of Cthulhu: Dark Corners of the Earth", 1, 7, "https://github.com/coreydwillis/DCotE-Launcher"},
+    {"psychonauts", "Psychonauts", 5, 5, "https://github.com/coreydwillis/brain-tumbler"},
+    {"dcote", "Call of Cthulhu: Dark Corners of the Earth", 12, 12, "https://github.com/coreydwillis/DCotE-Launcher"},
 }};
 
 inline const KnownGame* find_known_game(std::string_view id) {

@@ -771,7 +771,7 @@ private:
             const bool fits = p[4] == 'K' ? room.host_answers.take(1, max_relay_per_sec_)
                                           : room.host_frames.take(1, max_relay_per_sec_ * std::max<std::size_t>(1, joined_count(room)));
             if (!fits) {
-                drop();
+                ++relay_rate_limited_drops_; // too many frames, not too many bytes
                 return;
             }
         } else if (!request && !check_relay_rate_limit(d.from)) {
@@ -797,7 +797,7 @@ private:
             if (route == routes.end()) return;
             // One player never gets more than one player's share, however many are in the room.
             if (p[4] == 'D' && !route->second.host_frames.take(1, max_relay_per_sec_)) {
-                drop();
+                ++relay_rate_limited_drops_; // too many frames, not too many bytes
                 return;
             }
             if (!take_room_relay_budget(room, p.size())) return;
