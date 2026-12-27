@@ -39,7 +39,7 @@ Send it again every 5 seconds. A room disappears after 30 seconds without one. W
 | `UNSUPPORTED_GAME\|<game>` | The server doesn't accept this game |
 | `INVALID_NAME\|<code>` | A bad name or flag, or the wrong number of fields |
 | `INVALID_ROOM\|<code>` | A bad player count, mode, level, game or version |
-| `BLOCKED_NAME\|<code>` | The name filter refused the code or a name |
+| `BLOCKED_NAME\|<code>` | The name filter refused the code, a name, the mode or the level |
 | `RATE_LIMIT` | Too many messages (40 a second) or rooms from this address (8) or its /24 network (32) |
 
 Every answer starts with `PSYRELAY1|`.

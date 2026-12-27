@@ -166,6 +166,8 @@ void test_bad_input() {
     CHECK(peer.ask(register3("R-1", "dcote") + "|extra") == "PSYRELAY1|INVALID_NAME|R-1");
     CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|9|8|coop|A|Jack|1|0|Room|dcote|1") == "PSYRELAY1|INVALID_ROOM|R-1");
     CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
+    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|steam_support|A|Jack|1|0|Room|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
+    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|steam-support|Jack|1|0|Room|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
     // Commands from before rooms had a game are gone, so old clients get no answer.
     for (const char* ignored : {"PSYRELAY1|REGISTER|R-1|1|16|coop|CAMA|Raz", "PSYRELAY1|LIST", "PSYRELAY1|LIST2",
                                 "PSYRELAY1|REGISTER2|R-1|1|16|coop|CAMA|Raz|1|0|My camp", "PSYRELAY1|JOIN|R-1",
@@ -193,6 +195,11 @@ void test_ownership_bans_and_rate() {
     CHECK(attacker.receive().empty() && server.active_room_count() == 1);
     server.load_ip_banlist_text("# notes\n127.0.0.1 # spam\n");
     CHECK(attacker.ask("PSYRELAY1|PING|psychonauts").empty());
+    server.load_ip_banlist_text("198.51.100.0/24\n127.0.0.99/8 # range\n1.2.3\n1.2.3.256\n10.0.0.0/33\n0.0.0.0/0\n::1\nhost\n\n# note\n");
+    CHECK(server.banned_ip_count() == 2 && server.skipped_ban_count() == 6);
+    CHECK(attacker.ask("PSYRELAY1|PING|psychonauts").empty());
+    server.unban_ip("127.0.0.0/8");
+    CHECK(attacker.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|0|0");
     server.load_ip_banlist_text("");
     server.set_control_rate_limit(3);
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));

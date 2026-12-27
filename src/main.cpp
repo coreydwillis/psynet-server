@@ -347,9 +347,13 @@ int main(int argc, char** argv) {
         if (server.load_ip_banlist_file(banlist_path)) {
             std::cout << "[psynet] Loaded " << server.banned_ip_count()
                       << " IP banlist entries from " << banlist_path << "\n";
+            if (server.skipped_ban_count()) {
+                std::cout << "[psynet] Skipped " << server.skipped_ban_count()
+                          << " ban lines that aren't an IPv4 address or range\n";
+            }
         } else {
             std::cout << "[psynet] Watching IP banlist path " << banlist_path
-                      << " (file not present yet; will hot-reload when created)\n";
+                      << " (file missing or not readable yet; will hot-reload when it is)\n";
         }
     }
     if (!server.start(port)) {
