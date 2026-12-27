@@ -60,7 +60,7 @@ server  PSYRELAY1|LOBBY|<code>|0.0.0.0|27777|<players>|<max>|<mode>|<level>|<hos
 server  PSYRELAY1|LIST_END|<count>
 ```
 
-Answer the challenge from the same socket within 4 seconds. A token matches `[0-9]{1,20}-[0-9]{1,20}`, and works only for the address and port it was sent to.
+Answer the challenge from the same socket within 4 seconds. The server accepts a token for 4 to 8 seconds. A token matches `[0-9]{1,20}-[0-9]{1,20}`, and works only for the address and port it was sent to.
 
 There's one `LOBBY` message per room, up to 64. The address and port are placeholders. Datagrams can be lost, so compare the number of rooms with `count`, and ignore fields you don't know after `version`.
 
@@ -107,6 +107,6 @@ Nothing but `Q` reaches the host until the host has answered it. A player counts
 
 A route closes after 30 seconds without a frame from that player. A room holds 32 joined players, with at most 8 routes from one address. A new player from an address with 8 takes the place of one that hasn't sent anything for 12 seconds, so send something at least every 5 seconds, even while playing over a direct connection.
 
-A room's relayed traffic is capped (2 MiB a second by default), and one player can use a quarter of it. The server can also have a cap for all rooms together. Frames over a cap are dropped. The payload can be up to 2048 bytes. If the code doesn't exist, the answer to `Q` is `PSYRELAY1|NOTFOUND|<code>`. After 20 different codes that don't exist in a minute, it's `PSYRELAY1|RATE_LIMIT` for those and for unlisted rooms. Trying the same code again doesn't count. Make room codes long and random, because the code is all that hides an unlisted room. If there's no route left, it's `PSYRELAY1|ROOM_BUSY|<code>`, and trying again a few seconds later can work.
+A room's relayed traffic is capped (2 MiB a second by default), and one player can use a quarter of it. The server can also have a cap for all rooms together. Frames over a cap are dropped. The payload can be up to 2048 bytes. If the code doesn't exist, the answer to `Q` is `PSYRELAY1|NOTFOUND|<code>`. After 20 different codes that don't exist in a minute, it's `PSYRELAY1|RATE_LIMIT` for those and for unlisted rooms. Repeating the last code doesn't count. Make room codes long and random, because the code is all that hides an unlisted room. If there's no route left, it's `PSYRELAY1|ROOM_BUSY|<code>`, and trying again a few seconds later can work.
 
 Brain Tumbler's [`psynet.cpp`](https://github.com/coreydwillis/brain-tumbler/blob/main/src/net/psynet.cpp) is a working client, with encryption and the switch to a direct connection.

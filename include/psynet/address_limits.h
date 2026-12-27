@@ -62,7 +62,9 @@ private:
 
 // Counts what each address used in the current second, or in a longer time. Addresses are spread over a fixed table by a
 // keyed hash, so any number of them can't fill it, slow it down or turn anyone away. Two addresses
-// share a count only when they land on the same one of 65,536 places.
+// share a count only when they land on the same one of 65,536 places. With `take_over`, the newer
+// address starts a fresh count there instead. That suits long periods, where a flood of addresses
+// could otherwise use up everyone's count.
 class AddressCounts {
 public:
     static constexpr std::size_t kSlots = 65536;
@@ -71,16 +73,20 @@ public:
         std::uint32_t period = 0;
         std::uint32_t amount = 0;
         std::uint32_t last = 0; // free for the owner of the table
+        std::uint32_t tag = 0;
         bool warned = false;
     };
 
-    explicit AddressCounts(std::chrono::seconds period = std::chrono::seconds(1)) : period_(period) {}
+    explicit AddressCounts(std::chrono::seconds period = std::chrono::seconds(1), bool take_over = false)
+        : period_(period), take_over_(take_over) {}
 
     Use& at(const std::string& ip, SteadyTime now) {
         if (table_.empty()) table_.resize(kSlots);
-        Use& use = table_[hash_(ip) % kSlots];
+        const std::uint64_t hash = hash_(ip);
+        const auto tag = static_cast<std::uint32_t>(hash >> 32);
+        Use& use = table_[hash % kSlots];
         const auto period = static_cast<std::uint32_t>(now.time_since_epoch() / period_) + 1;
-        if (use.period != period) use = {period, 0, 0, false};
+        if (use.period != period || (take_over_ && use.tag != tag)) use = {period, 0, 0, tag, false};
         return use;
     }
 
@@ -88,6 +94,7 @@ public:
 
 private:
     std::chrono::seconds period_;
+    bool take_over_;
     KeyedHash hash_;
     std::vector<Use> table_;
 };
