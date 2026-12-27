@@ -13,8 +13,10 @@ services:
       context: .
       dockerfile: docker/Dockerfile.server
     restart: unless-stopped
+    # IPv4 only. Docker would pass IPv6 players on from one address of its own, so they would share
+    # every limit and could get around bans.
     ports:
-      - "27779:27779/udp"
+      - "0.0.0.0:27779:27779/udp"
     environment:
       PSYNET_NAME: ${PSYNET_NAME:-PsyNet 2 Community}
       PSYNET_MOTD: ${PSYNET_MOTD:-}
@@ -27,6 +29,8 @@ services:
     volumes:
       - "${PSYNET_ADMIN_DIR:-./admin}:/etc/psynet:ro"
     read_only: true
+    mem_limit: 256m
+    pids_limit: 32
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     logging: *logging
@@ -36,7 +40,11 @@ services:
       dockerfile: docker/Dockerfile.stun
     restart: unless-stopped
     ports:
-      - "3478:3478/udp"
+      - "0.0.0.0:3478:3478/udp"
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    pids_limit: 128
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     logging: *logging

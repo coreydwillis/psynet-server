@@ -12,7 +12,7 @@ It does three things:
 
 ## Set Up a Server
 
-You need a Linux machine with a public IPv4 address, [Docker with Compose v2](https://docs.docker.com/engine/install/), Git and Python 3. Allow inbound **UDP 27779** and **UDP 3478** in your provider's firewall. Nothing else needs to be open to players.
+You need a Linux machine with a public IPv4 address, [Docker with Compose v2](https://docs.docker.com/engine/install/), Git and Python 3. Allow inbound **UDP 27779** and **UDP 3478** over IPv4 in your provider's firewall. Nothing else needs to be open to players.
 
 ```sh
 git clone https://github.com/coreydwillis/psynet-server.git

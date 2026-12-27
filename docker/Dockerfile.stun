@@ -3,4 +3,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends coturn \
     && rm -rf /var/lib/apt/lists/*
 USER turnserver
 # Address discovery only. Relayed game traffic goes through psynet_server.
-ENTRYPOINT ["turnserver","-n","--stun-only","--no-cli","--no-tls","--no-dtls","--no-tcp","--no-multicast-peers","--pidfile=/tmp/stun.pid","--log-file=stdout","--listening-ip=0.0.0.0","--listening-port=3478"]
+# The last four options leave out what no game uses, so an answer is 32 bytes instead of 80 and the
+# server is little use for flooding someone else.
+ENTRYPOINT ["turnserver","-n","--stun-only","--no-cli","--no-tls","--no-dtls","--no-tcp","--no-multicast-peers","--pidfile=/tmp/stun.pid","--log-file=stdout","--listening-ip=0.0.0.0","--listening-port=3478","--no-rfc5780","--no-stun-backward-compatibility","--response-origin-only-with-rfc5780","--no-software-attribute"]
