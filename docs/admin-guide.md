@@ -110,7 +110,7 @@ PSYNET_OFFICIAL_ONLY=psychonauts
 - The server won't start if the game has no key, because its list would always be empty.
 - To turn it off, empty the setting and run `docker compose up -d --wait`. Rooms are back within a few seconds.
 
-`PSYNET_KEYS=mygame:1:<public key>` adds a key for a game that isn't in `games.json`.
+The keys come with the server, so changing `games.json` on yours does nothing. `PSYNET_KEYS=mygame:1:<public key>` adds one: for a game that isn't in the list, or a new key before you update.
 
 ## Settings
 

@@ -54,7 +54,7 @@ Every answer starts with `PSYRELAY1|`.
 
 ### Official Releases
 
-A game can give its release builds a private key, so that a server can tell them from copies of the game. Servers know the public key from [`games.json`](../games.json). It's optional: a game without a key never sees these messages.
+A game can give its release builds a private key, so that a server can tell them from copies of the game. The public keys are in [`games.json`](../games.json) and built into the server from `game_registry.h`, so a new one comes with a server update, or from the owner's `PSYNET_KEYS`. It's optional: a game without a key never sees these messages.
 
 After `REGISTERED`, the server asks the host of a public room to sign it:
 
