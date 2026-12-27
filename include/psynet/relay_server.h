@@ -7,6 +7,7 @@
 #include "psynet/content_filter.h"
 #include "psynet/game_registry.h"
 #include "psynet/games.h"
+#include "psynet/room_signature.h"
 #include "psynet/udp_transport.h"
 
 #include <algorithm>
@@ -70,7 +71,9 @@ struct RelayRoom {
     std::string host_level = "CAMA";
     std::string host_name = "Host";
     std::string server_name;
-    bool is_public = true;
+    bool is_public = true; // in the list
+    bool wants_public = true; // the host asked for it
+    bool official = false; // the host proved that it's an official release of its game
     bool has_password = false;
     bool proven = false; // the host showed that it receives what is sent to its address
     std::unordered_map<std::string, RelayClientEntry> routes; // by the player's connection ID
@@ -253,6 +256,55 @@ public:
         return false;
     }
     void set_private_only(bool value) { private_only_ = value; }
+
+    // More public keys, as "mygame:1:<64 hex digits>", beside the ones in the registry. For a game that isn't
+    // in it, or a new key before the next server version. The games have to be set first.
+    bool set_keys(std::string_view text, std::string& error) {
+        std::vector<ReleaseKey> keys = registry_keys();
+        for (const std::string& entry : split_words(text)) {
+            const auto parts = split_on(entry, ':');
+            unsigned number = 0;
+            const auto read = parts.size() == 3 ? read_public_key(parts[2]) : std::nullopt;
+            if (!read || !read_key_number(parts[1], number)) {
+                error = "'" + entry + "' isn't a key (use game:number:64 hex digits)";
+                return false;
+            }
+            if (!serves(parts[0])) {
+                error = "'" + parts[0] + "' has a key, but isn't one of the accepted games";
+                return false;
+            }
+            if (std::any_of(keys.begin(), keys.end(), [&](const ReleaseKey& k) { return k.game == parts[0] && k.number == number; })) {
+                error = "'" + parts[0] + "' already has a key " + parts[1];
+                return false;
+            }
+            keys.push_back({parts[0], number, *read});
+        }
+        keys_ = std::move(keys);
+        return true;
+    }
+    // Games whose list only takes rooms from official releases. Other rooms work, but aren't listed.
+    // The games and keys have to be set first.
+    bool set_official_only(std::string_view text, std::string& error) {
+        std::unordered_set<std::string> games;
+        for (const std::string& game : split_words(text)) {
+            if (!serves(game)) {
+                error = "'" + game + "' isn't one of the accepted games";
+                return false;
+            }
+            if (!has_keys(game)) {
+                error = "'" + game + "' has no key, so none of its rooms could be listed";
+                return false;
+            }
+            games.insert(game);
+        }
+        official_only_ = std::move(games);
+        return true;
+    }
+    bool official_only(const std::string& game) const { return official_only_.contains(game); }
+    bool has_keys(std::string_view game) const {
+        return std::any_of(keys_.begin(), keys_.end(), [&](const ReleaseKey& k) { return k.game == game; });
+    }
+    std::uint64_t official_room_count() const { return official_rooms_; }
     void load_blocklist_text(const std::string& text) {
         content_filter_.load_extra_text(text);
         evict_blocked_sessions();
@@ -361,7 +413,8 @@ public:
             oss << (i ? ", " : "") << "{\"id\": \"" << games_[i].id
                 << "\", \"name\": \"" << escape_json(std::string(game_display_name(games_[i].id)))
                 << "\", \"public_rooms\": " << listed
-                << ", \"total_rooms\": " << total << ", \"max_rooms\": " << room_limit(games_[i].id) << "}";
+                << ", \"total_rooms\": " << total << ", \"max_rooms\": " << room_limit(games_[i].id)
+                << ", \"official_only\": " << (official_only(games_[i].id) ? "true" : "false") << "}";
         }
         oss << "],\n"
             << "  \"rooms\": [";
@@ -380,7 +433,8 @@ public:
                 << "\"level\": \"" << escape_json(room.host_level) << "\", "
                 << "\"players\": " << static_cast<unsigned>(room.player_count) << ", "
                 << "\"max_players\": " << static_cast<unsigned>(room.max_players) << ", "
-                << "\"has_password\": " << (room.has_password ? "true" : "false")
+                << "\"has_password\": " << (room.has_password ? "true" : "false") << ", "
+                << "\"official\": " << (room.official ? "true" : "false")
                 << "}";
         }
         if (!first) oss << "\n  ";
@@ -406,6 +460,8 @@ public:
             << "# TYPE psynet_rooms_total gauge\n"
             << "# HELP psynet_rooms_limit Configured room limit per game.\n"
             << "# TYPE psynet_rooms_limit gauge\n"
+            << "# HELP psynet_rooms_official Current number of rooms whose host proved it's an official release, per game.\n"
+            << "# TYPE psynet_rooms_official gauge\n"
             << "# HELP psynet_players_in_rooms Reported players in active rooms per game.\n"
             << "# TYPE psynet_players_in_rooms gauge\n"
             << "# HELP psynet_relayed_routes Active client relay routes per game.\n"
@@ -415,9 +471,11 @@ public:
             std::size_t total = 0;
             std::size_t players = 0;
             std::size_t routes = 0;
+            std::size_t official = 0;
             for (const auto& [_, room] : rooms_) {
                 if (room.game != rule.id) continue;
                 ++total;
+                if (room.official) ++official;
                 if (room.is_public) ++listed;
                 players += room.player_count;
                 routes += room.routes.size();
@@ -425,6 +483,7 @@ public:
             oss << "psynet_rooms_public{game=\"" << rule.id << "\"} " << listed << "\n"
                 << "psynet_rooms_total{game=\"" << rule.id << "\"} " << total << "\n"
                 << "psynet_rooms_limit{game=\"" << rule.id << "\"} " << room_limit(rule.id) << "\n"
+                << "psynet_rooms_official{game=\"" << rule.id << "\"} " << official << "\n"
                 << "psynet_players_in_rooms{game=\"" << rule.id << "\"} " << players << "\n"
                 << "psynet_relayed_routes{game=\"" << rule.id << "\"} " << routes << "\n";
         }
@@ -502,6 +561,50 @@ public:
     }
 
 private:
+    struct ReleaseKey {
+        std::string game;
+        unsigned number = 0;
+        PublicKey key{};
+    };
+
+    static std::vector<ReleaseKey> registry_keys() {
+        std::vector<ReleaseKey> out;
+        for (const GameKey& k : kGameKeys) {
+            if (const auto key = read_public_key(k.public_key)) out.push_back({std::string(k.game), k.number, *key});
+        }
+        return out;
+    }
+
+    static bool read_key_number(std::string_view text, unsigned& number) {
+        const auto result = std::from_chars(text.data(), text.data() + text.size(), number);
+        return result.ec == std::errc{} && result.ptr == text.data() + text.size() && number >= 1 && number <= kMaxKeyNumber;
+    }
+
+    static std::vector<std::string> split_on(const std::string& text, char separator) {
+        std::vector<std::string> out(1);
+        for (const char c : text) {
+            if (c == separator) out.emplace_back();
+            else out.back().push_back(c);
+        }
+        return out;
+    }
+
+    static std::vector<std::string> split_words(std::string_view text) {
+        std::vector<std::string> out;
+        constexpr std::string_view separators = ", \t\r\n";
+        std::size_t pos = 0;
+        while ((pos = text.find_first_not_of(separators, pos)) != std::string_view::npos) {
+            const std::size_t end = std::min(text.find_first_of(separators, pos), text.size());
+            out.emplace_back(text.substr(pos, end - pos));
+            pos = end;
+        }
+        return out;
+    }
+
+    bool may_list(const RelayRoom& room) const {
+        return room.wants_public && !private_only_ && (room.official || !official_only_.contains(room.game));
+    }
+
     const GameRule* find_game(std::string_view id) const {
         const auto it = std::find_if(games_.begin(), games_.end(), [&](const GameRule& g) { return g.id == id; });
         return it == games_.end() ? nullptr : &*it;
@@ -983,13 +1086,47 @@ private:
             room.gamemode = sanitize_field(parts[5], 24);
             room.host_level = sanitize_field(parts[6], 16);
             room.host_name = host_name.empty() ? "Host" : host_name;
-            room.is_public = parts[8] == "1" && !private_only_;
+            room.wants_public = parts[8] == "1";
+            room.is_public = may_list(room);
             room.has_password = parts[9] == "1";
             room.server_name = server_name.empty() ? (room.host_name + "'s Lobby") : server_name;
             room.last_heartbeat = std::chrono::steady_clock::now();
 
             send_text(transport_, dgram.from,
                       "PSYRELAY1|REGISTERED|" + code + "|" + dgram.from.ip + "|" + std::to_string(dgram.from.port));
+            // Asked again each time the host registers, so it also proves itself after a restart of this server,
+            // and when another player has taken over the room. Older games ignore it.
+            if (room.wants_public && !private_only_ && !room.official && has_keys(game)) {
+                send_text(transport_, dgram.from,
+                          "PSYRELAY1|SIGN_ROOM|" + code + "|" +
+                              proof_.token(dgram.from.ip, dgram.from.port, std::chrono::steady_clock::now()) + "|" +
+                              (official_only(game) ? "1" : "0"),
+                          Answer::Challenge);
+            }
+            return;
+        }
+
+        // SIGNATURE|code|key number|token|signature
+        if (cmd == "SIGNATURE" && parts.size() == 6) {
+            const auto it = rooms_.find(parts[2]);
+            if (it == rooms_.end() || !(it->second.host_endpoint == dgram.from)) return;
+            RelayRoom& room = it->second;
+            unsigned number = 0;
+            // The token first, because it's quick: nobody can make this server check signatures from a made-up address.
+            const bool good = room.official ||
+                (read_key_number(parts[3], number) &&
+                 proof_.check(parts[4], dgram.from.ip, dgram.from.port, std::chrono::steady_clock::now()) &&
+                 std::any_of(keys_.begin(), keys_.end(), [&](const ReleaseKey& k) {
+                     return k.game == room.game && k.number == number &&
+                            check_room_signature(k.key, room.game, number, room.room_code, parts[4], parts[5]);
+                 }));
+            if (good && !room.official) {
+                room.official = room.proven = true;
+                room.is_public = may_list(room);
+                ++official_rooms_;
+                std::cout << "[psynet] A " << room.game << " room is from an official release (key " << number << ")" << std::endl;
+            }
+            send_text(transport_, dgram.from, (good ? "PSYRELAY1|SIGNED|" : "PSYRELAY1|BAD_SIGNATURE|") + room.room_code);
             return;
         }
 
@@ -1431,6 +1568,9 @@ private:
     bool banlist_unreadable_ = false;
     ContentWordFilter content_filter_;
     std::vector<GameRule> games_{{"psychonauts", 0}};
+    std::vector<ReleaseKey> keys_ = registry_keys();
+    std::unordered_set<std::string> official_only_;
+    std::uint64_t official_rooms_ = 0; // since the start
     std::string banlist_path_;
     std::filesystem::file_time_type banlist_mtime_{};
     std::uintmax_t banlist_file_size_ = 0;

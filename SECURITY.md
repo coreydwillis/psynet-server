@@ -26,5 +26,6 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 ## What It Doesn't Do
 
 - **A game ID isn't a login.** It sorts rooms; it doesn't prove which program sent them. Anyone can write a client that uses a listed ID, so each game must check what it receives.
+- **`PSYNET_OFFICIAL_ONLY` stops accidents, not people who try.** The private key is inside every release of a game, so someone who wants it can dig it out. It keeps out copies whose makers forgot to change the ID or the server. A game must never use that key for anything else, such as updates, and has to be able to replace it.
 - **Unlisted rooms aren't locked.** Anyone with the room code can try to join. The server slows down guessing, but short codes can still be found. Games need a password for private rooms.
 - **The operator sees some data.** Room details and player addresses are visible to whoever runs the server. Game traffic is encrypted by the games, but players trust the server to deliver the right host key.

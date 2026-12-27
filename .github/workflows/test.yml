@@ -41,8 +41,12 @@ jobs:
               for g in reg["games"]
           ]
           assert entries == expected, f"games.json != game_registry.h:\n{expected}\nvs\n{entries}"
-          print(f"Verified {len(entries)} game registry entries match.")
+          keys = re.findall(r'^    \{"([a-z0-9_-]+)",\s*(\d+),\s*"([0-9a-f]+)"\},$', hdr, re.M)
+          expected = [(g["id"], str(k["number"]), k["public_key"]) for g in reg["games"] for k in g.get("release_keys", [])]
+          assert keys == expected, f"release_keys in games.json != kGameKeys in game_registry.h:\n{expected}\nvs\n{keys}"
+          print(f"Verified {len(entries)} game registry entries and {len(keys)} keys match.")
           PY
+      - run: python3 scripts/make_game_key.py mygame --check
       - run: shellcheck --severity=warning psynet tests/test_update.sh
       - run: tests/test_update.sh
       - run: tests/test_update.sh --real
@@ -61,6 +65,14 @@ jobs:
           PSYNET_GAMES=dcote docker compose up -d --wait --wait-timeout 90
           python3 scripts/check_psynet.py 127.0.0.1 --game dcote
           ! python3 scripts/check_psynet.py 127.0.0.1 --game psychonauts
+      - name: Only official releases in one game's list
+        env: # the public half of a pair that only exists in the first test of RFC 8032
+          PSYNET_KEYS: psychonauts:65535:d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+          PSYNET_OFFICIAL_ONLY: psychonauts
+        run: |
+          docker compose up -d --wait --wait-timeout 90
+          docker compose logs directory | grep "psychonauts (up to 64 rooms, listing official releases only) dcote (up to 64 rooms)"
+          python3 scripts/check_psynet.py 127.0.0.1 --game psychonauts --game dcote
       - if: failure()
         run: docker compose logs
       - if: always()

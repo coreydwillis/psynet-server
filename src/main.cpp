@@ -69,6 +69,8 @@ int main(int argc, char** argv) {
     std::string server_name;
     std::string motd;
     std::string games;
+    std::string keys;
+    std::string official_only;
     std::string status_json_path;
     std::string config_path;
     bool run_health_check = false;
@@ -118,6 +120,10 @@ int main(int argc, char** argv) {
                 server_name = v;
             } else if (k == "games") {
                 games = v;
+            } else if (k == "keys") {
+                keys = v;
+            } else if (k == "official_only") {
+                official_only = v;
             } else if (k == "motd") {
                 motd = v;
             } else if (k == "status_json") {
@@ -183,6 +189,8 @@ int main(int argc, char** argv) {
     }
     if (const char* v = setting("NAME")) server_name = v;
     if (const char* v = setting("GAMES")) games = v;
+    if (const char* v = setting("KEYS")) keys = v;
+    if (const char* v = setting("OFFICIAL_ONLY")) official_only = v;
     if (const char* v = setting("MOTD")) motd = v;
     if (const char* v = setting("STATUS_JSON")) status_json_path = v;
     if (const char* v = setting("BLOCKLIST")) blocklist_path = v;
@@ -238,6 +246,14 @@ int main(int argc, char** argv) {
             const char* v = need_value();
             if (!v) return 1;
             games = v;
+        } else if (arg == "--keys") {
+            const char* v = need_value();
+            if (!v) return 1;
+            keys = v;
+        } else if (arg == "--official-only") {
+            const char* v = need_value();
+            if (!v) return 1;
+            official_only = v;
         } else if (arg == "--motd") {
             const char* v = need_value();
             if (!v) return 1;
@@ -293,6 +309,7 @@ int main(int argc, char** argv) {
             std::cout << "psynet_server - UDP room directory and relay for one or more games\n"
                       << "Usage: psynet_server [port] [--port 27779] [--name \"My Server\"]\n"
                       << "                     [--games \"psychonauts, dcote:32\"] (default: psychonauts)\n"
+                      << "                     [--official-only psychonauts] [--keys \"mygame:1:<public key>\"]\n"
                       << "                     [--motd \"Welcome!\"] [--status-json /tmp/psynet-status.json]\n"
                       << "                     [--http-port 9100] [--http-bind 127.0.0.1]\n"
                       << "                     [--max-rooms 256] [--relay-room-kbps 2048]\n"
@@ -383,6 +400,14 @@ int main(int argc, char** argv) {
         std::cerr << "[psynet] Invalid games setting: " << games_error << "\n";
         return 1;
     }
+    if (!server.set_keys(keys, games_error)) {
+        std::cerr << "[psynet] Invalid keys setting: " << games_error << "\n";
+        return 1;
+    }
+    if (!server.set_official_only(official_only, games_error)) {
+        std::cerr << "[psynet] Invalid official-only setting: " << games_error << "\n";
+        return 1;
+    }
     server.set_private_only(private_only);
     if (!server_name.empty()) {
         server.set_server_label(server_name);
@@ -438,7 +463,8 @@ int main(int argc, char** argv) {
     std::cout << " | Max rooms: " << max_rooms << " (Ctrl+C to stop)\n";
     std::cout << "[psynet] Games:";
     for (const auto& rule : server.games()) {
-        std::cout << " " << rule.id << " (up to " << server.room_limit(rule.id) << " rooms)";
+        std::cout << " " << rule.id << " (up to " << server.room_limit(rule.id) << " rooms"
+                  << (server.official_only(rule.id) ? ", listing official releases only)" : ")");
     }
     std::cout << "\n";
     for (const auto& rule : server.games()) {
