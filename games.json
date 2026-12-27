@@ -6,7 +6,8 @@
       "name": "Psychonauts",
       "min_protocol_version": 5,
       "current_protocol_version": 5,
-      "project_url": "https://github.com/coreydwillis/brain-tumbler"
+      "project_url": "https://github.com/coreydwillis/brain-tumbler",
+      "release_keys": [{"number": 1, "public_key": "c6da3ff966c90bd334d68c3ade597d73d3025ef5043dffb0022871f4e2f04244"}]
     },
     {
       "id": "dcote",
