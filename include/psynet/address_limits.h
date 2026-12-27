@@ -60,7 +60,7 @@ private:
     std::uint64_t k0_ = 0, k1_ = 0;
 };
 
-// Counts what each address used in the current second. Addresses are spread over a fixed table by a
+// Counts what each address used in the current second, or in a longer time. Addresses are spread over a fixed table by a
 // keyed hash, so any number of them can't fill it, slow it down or turn anyone away. Two addresses
 // share a count only when they land on the same one of 65,536 places.
 class AddressCounts {
@@ -68,23 +68,26 @@ public:
     static constexpr std::size_t kSlots = 65536;
 
     struct Use {
-        std::uint32_t second = 0;
+        std::uint32_t period = 0;
         std::uint32_t amount = 0;
+        std::uint32_t last = 0; // free for the owner of the table
         bool warned = false;
     };
+
+    explicit AddressCounts(std::chrono::seconds period = std::chrono::seconds(1)) : period_(period) {}
 
     Use& at(const std::string& ip, SteadyTime now) {
         if (table_.empty()) table_.resize(kSlots);
         Use& use = table_[hash_(ip) % kSlots];
-        const auto second = static_cast<std::uint32_t>(
-            std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count()) + 1;
-        if (use.second != second) use = {second, 0, false};
+        const auto period = static_cast<std::uint32_t>(now.time_since_epoch() / period_) + 1;
+        if (use.period != period) use = {period, 0, 0, false};
         return use;
     }
 
     void clear() { table_.clear(); }
 
 private:
+    std::chrono::seconds period_;
     KeyedHash hash_;
     std::vector<Use> table_;
 };

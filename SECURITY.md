@@ -11,6 +11,7 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 - Passes a player's traffic to a host only after the host has answered that player, so the relay can't be pointed at someone who isn't hosting. Unfinished joins can't fill a room, and one player can't use all of its traffic.
 - Never puts a host's address in a PsyNet 2 room list.
 - Sends a `LIST3` or `GAMES` answer only after the asker proves it can receive at its address. It also caps how much the directory sends per second, so it's a poor tool for flooding others.
+- Keeps places for hosts that proved they receive at their address, so rooms nobody hosts can't use them all up. Today's games don't prove it until a player joins.
 - Limits messages per address, checks every field, and filters names.
 - Limits how many rooms one address or /24 network can hold, how many join slots in a room one address can take, and how much relayed traffic one room can use.
 - Uses a fixed amount of memory for limits and challenges, so a flood from many addresses can't fill them up and lock others out.
@@ -24,5 +25,5 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 ## What It Doesn't Do
 
 - **A game ID isn't a login.** It sorts rooms; it doesn't prove which program sent them. Anyone can write a client that uses a listed ID, so each game must check what it receives.
-- **Unlisted rooms aren't locked.** Anyone with the room code can try to join. Games need a password for private rooms.
+- **Unlisted rooms aren't locked.** Anyone with the room code can try to join. The server slows down guessing, but short codes can still be found. Games need a password for private rooms.
 - **The operator sees some data.** Room details and player addresses are visible to whoever runs the server. Game traffic is encrypted by the games, but players trust the server to deliver the right host key.

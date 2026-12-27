@@ -349,6 +349,52 @@ void test_unfinished_joins() {
     CHECK(host.receive() == "PSY2D" + seen + "still here");
 }
 
+// Some places are kept for hosts that proved their address, and hosts that didn't give way to them.
+void test_proven_hosts() {
+    RelayServer server;
+    server.set_max_rooms(4);
+    CHECK(server.start(0));
+    Peer peer(server), host(server), other(server);
+    for (const char* code : {"A-1", "A-2", "A-3"}) CHECK(peer.ask(register3(code, "psychonauts")).starts_with(registered(code)));
+    CHECK(peer.ask(register3("A-4", "psychonauts")) == "PSYRELAY1|FULL");
+
+    const auto prove = [&](Peer& p) {
+        const std::string reply = p.ask("PSYRELAY1|PROVE");
+        CHECK(reply.starts_with(kChallenge));
+        return reply.substr(kChallenge.size());
+    };
+    const std::string token = prove(host);
+    CHECK(other.ask(register3("B-1", "psychonauts") + "|" + token) == "PSYRELAY1|INVALID_NAME|B-1"); // someone else's
+    CHECK(host.ask(register3("B-1", "psychonauts") + "|" + token).starts_with(registered("B-1")));
+    CHECK(host.ask(register3("B-1", "psychonauts")).starts_with(registered("B-1"))); // still proven without it
+    CHECK(server.active_room_count() == 4);
+    CHECK(host.ask(register3("B-2", "psychonauts") + "|" + token).starts_with(registered("B-2")));
+    CHECK(server.active_room_count() == 4); // an unproven one made place
+    for (const char* code : {"B-3", "B-4"}) CHECK(host.ask(register3(code, "psychonauts") + "|" + token).starts_with(registered(code)));
+    CHECK(host.ask(register3("B-5", "psychonauts") + "|" + token) == "PSYRELAY1|FULL"); // proven ones never do
+}
+
+// After many different codes, an address learns nothing about unlisted rooms, and can still join listed ones.
+void test_code_guesses() {
+    RelayServer server;
+    server.set_code_guess_limit(5);
+    CHECK(server.start(0));
+    Peer host(server), player(server);
+    CHECK(host.ask(register3("OPEN", "psychonauts")).starts_with(registered("OPEN")));
+    CHECK(host.ask(register3("QUIET", "psychonauts", "7", "0")).starts_with(registered("QUIET")));
+    char id = 'a';
+    const auto join = [&](const std::string& code) {
+        player.send("PSY2Q" + std::string(1, static_cast<char>(code.size())) + code + std::string(16, id++));
+        return player.receive();
+    };
+    for (int i = 0; i < 9; ++i) CHECK(join("NONE-1") == "PSYRELAY1|NOTFOUND|NONE-1"); // asking again is free
+    CHECK(join("NONE-2") == "PSYRELAY1|NOTFOUND|NONE-2" && join("NONE-3") == "PSYRELAY1|NOTFOUND|NONE-3");
+    CHECK(join("NONE-4") == "PSYRELAY1|RATE_LIMIT" && join("QUIET") == "PSYRELAY1|RATE_LIMIT");
+    CHECK(player.ask(register3("QUIET", "psychonauts")) == "PSYRELAY1|RATE_LIMIT");
+    while (!host.receive().empty()) {}
+    CHECK(join("OPEN").empty());
+}
+
 void test_host_ping() {
     RelayServer server;
     CHECK(server.start(0));
@@ -421,6 +467,8 @@ int main() {
     test_relay_routes();
     test_relay_limits();
     test_unfinished_joins();
+    test_proven_hosts();
+    test_code_guesses();
     test_host_ping();
     test_menu_players();
     std::cout << "All server tests passed\n";
