@@ -195,71 +195,109 @@ def cmd_list(admin_dir: Path) -> int:
     return 0
 
 
+UDP_RETRIES = 3
+
+
 def parse_host_port(target: str) -> tuple[str, int]:
-    if ":" in target and not target.startswith("["):
+    if target.startswith("["):
+        raise ValueError("IPv6 targets are not supported (server is IPv4-only)")
+    if ":" in target:
         host, port_s = target.rsplit(":", 1)
         try:
             port = int(port_s)
-            if 1 <= port <= 65535:
-                return host or "127.0.0.1", port
-        except ValueError:
-            pass
+        except ValueError as exc:
+            raise ValueError(f"invalid port '{port_s}'") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError(f"port {port} out of range (1-65535)")
+        return host or "127.0.0.1", port
     return target or "127.0.0.1", DEFAULT_PORT
 
 
-def query_list(sock: socket.socket, command: str) -> list[dict[str, str]]:
-    rooms: list[dict[str, str]] = []
-    sock.send(f"PSYRELAY1|{command}".encode("utf-8"))
-    answered_challenge = False
-    while True:
+def send_and_recv(sock: socket.socket, payload: bytes, retries: int = UDP_RETRIES) -> bytes:
+    for _ in range(retries):
         try:
-            data, _ = sock.recvfrom(4096)
-        except socket.timeout:
-            break
-        text = plain(data.decode("utf-8", errors="replace"))
-        parts = text.split("|")
-        if len(parts) < 2 or parts[0] != "PSYRELAY1":
+            sock.send(payload)
+            return sock.recv(4096)
+        except OSError:
             continue
-        if not answered_challenge and len(parts) == 3 and parts[1] == "LIST_CHALLENGE":
-            if re.fullmatch(r"[0-9]{1,20}-[0-9]{1,20}", parts[2]):
-                sock.send(f"PSYRELAY1|{command}|{parts[2]}".encode("ascii"))
-                answered_challenge = True
-            continue
-        if parts[1] == "LOBBY" and len(parts) >= 12:
-            rooms.append(
-                {
-                    "code": parts[2],
-                    "players": parts[5],
-                    "max_players": parts[6],
-                    "gamemode": parts[7],
-                    "level": parts[8],
-                    "host": parts[9],
-                    "password": "yes" if parts[10] == "1" else "no",
-                    "name": parts[11],
-                    "version": parts[12] if len(parts) > 12 else "",
-                }
-            )
-        elif parts[1] == "LIST_END":
-            break
-    return rooms
+    return b""
+
+
+def query_list(sock: socket.socket, command: str) -> list[dict[str, str]]:
+    base_request = f"PSYRELAY1|{command}".encode("utf-8")
+    best_rooms: list[dict[str, str]] = []
+    for _ in range(UDP_RETRIES):
+        rooms: list[dict[str, str]] = []
+        seen_codes: set[str] = set()
+        request = base_request
+        answered_challenge = False
+        need_send = True
+        complete = False
+        while True:
+            if need_send:
+                try:
+                    sock.send(request)
+                except OSError:
+                    break
+                need_send = False
+            try:
+                data = sock.recv(4096)
+            except OSError:
+                break
+            text = plain(data.decode("utf-8", errors="replace"))
+            parts = text.split("|")
+            if len(parts) < 2 or parts[0] != "PSYRELAY1":
+                continue
+            if not answered_challenge and len(parts) == 3 and parts[1] == "LIST_CHALLENGE":
+                if re.fullmatch(r"[0-9]{1,20}-[0-9]{1,20}", parts[2]):
+                    request = f"PSYRELAY1|{command}|{parts[2]}".encode("ascii")
+                    answered_challenge = True
+                    need_send = True
+                    continue
+                break
+            if parts[1] == "LOBBY" and len(parts) >= 12:
+                if parts[2] not in seen_codes:
+                    seen_codes.add(parts[2])
+                    rooms.append(
+                        {
+                            "code": parts[2],
+                            "players": parts[5],
+                            "max_players": parts[6],
+                            "gamemode": parts[7],
+                            "level": parts[8],
+                            "host": parts[9],
+                            "password": "yes" if parts[10] == "1" else "no",
+                            "name": parts[11],
+                            "version": parts[12] if len(parts) > 12 else "",
+                        }
+                    )
+            elif parts[1] == "LIST_END":
+                expected = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else None
+                if expected is None or len(rooms) == expected:
+                    complete = True
+                break
+        if complete:
+            return rooms
+        if len(rooms) > len(best_rooms):
+            best_rooms = rooms
+    return best_rooms
 
 
 def query_games(sock: socket.socket) -> list[list[str]]:
     """Returns [game, public rooms, all rooms, room limit] for each game, or [] if there was no answer."""
-    request = "PSYRELAY1|GAMES"
+    request = b"PSYRELAY1|GAMES"
     for _ in range(2):
-        sock.send(request.encode("ascii"))
-        try:
-            parts = plain(sock.recv(4096).decode("utf-8", errors="replace")).split("|")
-        except socket.timeout:
+        data = send_and_recv(sock, request)
+        if not data:
             break
+        parts = plain(data.decode("utf-8", errors="replace")).split("|")
         if parts[:2] == ["PSYRELAY1", "GAMES"]:
             return [fields for entry in parts[2:] if len(fields := entry.split(":")) == 4]
         if parts[:2] != ["PSYRELAY1", "LIST_CHALLENGE"] or len(parts) != 3:
             break
         if not re.fullmatch(r"[0-9]{1,20}-[0-9]{1,20}", parts[2]):
             break
-        request = f"PSYRELAY1|GAMES|{parts[2]}"
+        request = f"PSYRELAY1|GAMES|{parts[2]}".encode("ascii")
     return []
 
 
@@ -275,7 +313,11 @@ def format_uptime(sec: int) -> str:
 
 
 def cmd_status(target: str) -> int:
-    host, port = parse_host_port(target)
+    try:
+        host, port = parse_host_port(target)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     try:
         ip = socket.gethostbyname(host)
     except OSError as exc:
@@ -286,10 +328,8 @@ def cmd_status(target: str) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(UDP_TIMEOUT_SEC)
         sock.connect(addr)
-        sock.send(b"PSYRELAY1|STATS")
-        try:
-            data, _ = sock.recvfrom(4096)
-        except socket.timeout:
+        data = send_and_recv(sock, b"PSYRELAY1|STATS")
+        if not data:
             print(f"Error: no response from {host} ({ip}:{port}).", file=sys.stderr)
             return 1
 
