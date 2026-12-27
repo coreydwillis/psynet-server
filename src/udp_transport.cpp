@@ -86,9 +86,6 @@ bool UdpTransport::bind(std::uint16_t port) {
 #ifdef _WIN32
     BOOL exclusive = TRUE;
     ::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
-#else
-    int reuse = 1;
-    ::setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 #endif
 
     sockaddr_in addr{};
@@ -170,7 +167,8 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         return false;
     }
 
-    std::vector<std::uint8_t> buf(65535);
+    // Kept between calls. Clearing 64 KB for every datagram is most of the work of a small one.
+    thread_local std::vector<std::uint8_t> buf(65535);
     for (int attempts = 0; attempts < 8; ++attempts) {
         sockaddr_in src{};
 #ifdef _WIN32

@@ -13,7 +13,8 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 - Sends a `LIST3` or `GAMES` answer only after the asker proves it can receive at its address. It also caps how much the directory sends per second, so it's a poor tool for flooding others.
 - Limits messages per address, checks every field, and filters names.
 - Limits how many rooms one address or /24 network can hold, how many join slots in a room one address can take, and how much relayed traffic one room can use.
-- Keeps half of its answer budget for addresses that have answered a challenge, and gives every address its own share, so traffic from spoofed addresses can't stop room lists.
+- Uses a fixed amount of memory for limits and challenges, so a flood from many addresses can't fill them up and lock others out.
+- Gives short answers, challenges, server details and room lists separate shares of what it may send each second, and every address its own share, so a rush of one kind doesn't stop the others.
 - Runs in Docker as an ordinary user, with a read-only file system and no extra privileges.
 
 ## Updates

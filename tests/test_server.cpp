@@ -146,6 +146,35 @@ void test_server_for_one_game() {
     CHECK(peer.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
 }
 
+// Limits and proofs keep working however many addresses send at once.
+void test_address_limits() {
+    // From the SipHash paper: key 00..0f, message 00..0e
+    std::string message;
+    for (char c = 0; c < 15; ++c) message.push_back(c);
+    CHECK(KeyedHash(0x0706050403020100u, 0x0f0e0d0c0b0a0908u)(message) == 0xa129ca6149be45e5u);
+    CHECK(KeyedHash()("a") != KeyedHash()("a")); // every server has its own key
+
+    const auto now = std::chrono::steady_clock::now();
+    AddressCounts counts;
+    counts.at("192.0.2.1", now).amount = 40;
+    std::size_t crowded = 0;
+    for (int i = 0; i < 100000; ++i) {
+        const std::string ip = "10." + std::to_string(i >> 16) + "." + std::to_string(i >> 8 & 255) + "." + std::to_string(i & 255);
+        if (++counts.at(ip, now).amount > 40) ++crowded;
+    }
+    CHECK(crowded < 50); // only those that share a place with the busy address
+    CHECK(counts.at("192.0.2.1", now).amount >= 40);
+    CHECK(counts.at("192.0.2.1", now + std::chrono::seconds(1)).amount == 0);
+
+    const AddressProof proof;
+    const std::string token = proof.token("192.0.2.1", 5000, now);
+    CHECK(token.size() <= 20 && token[1] == '-');
+    CHECK(proof.check(token, "192.0.2.1", 5000, now) && proof.check(token, "192.0.2.1", 5000, now + std::chrono::seconds(4)));
+    CHECK(!proof.check(token, "192.0.2.1", 5001, now) && !proof.check(token, "192.0.2.2", 5000, now));
+    CHECK(!proof.check(token, "192.0.2.1", 5000, now + std::chrono::seconds(8)));
+    CHECK(!AddressProof().check(token, "192.0.2.1", 5000, now)); // another server's token
+}
+
 void test_room_limits() {
     RelayServer server;
     server.set_max_rooms(4);
@@ -180,13 +209,13 @@ void test_bad_input() {
         CHECK(peer.ask(ignored).empty());
     CHECK(server.active_room_count() == 0);
 
-    // A list is always challenged, and a token works once and only for its own socket.
+    // A list is always challenged, and a token works only for its own socket.
     const std::string challenge = peer.ask("PSYRELAY1|LIST3|dcote");
     CHECK(challenge.starts_with(kChallenge));
     const std::string answer = "PSYRELAY1|LIST3|dcote|" + challenge.substr(kChallenge.size());
     CHECK(other.ask(answer).empty());
+    CHECK(peer.ask("PSYRELAY1|LIST3|dcote|1-1").empty());
     CHECK(peer.ask(answer) == "PSYRELAY1|LIST_END|0");
-    CHECK(peer.ask(answer).empty());
 }
 
 void test_ownership_bans_and_rate() {
@@ -385,6 +414,7 @@ int main() {
     test_games_setting();
     test_rooms_stay_in_their_game();
     test_server_for_one_game();
+    test_address_limits();
     test_room_limits();
     test_bad_input();
     test_ownership_bans_and_rate();
