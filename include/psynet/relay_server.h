@@ -188,6 +188,30 @@ public:
         motd_ = sanitize_field(motd, 120);
     }
     const std::string& motd() const { return motd_; }
+    void set_game_label(const std::string& game, const std::string& label) {
+        const std::string clean = sanitize_field(label, 48);
+        if (clean.empty()) {
+            game_labels_.erase(game);
+        } else {
+            game_labels_[game] = clean;
+        }
+    }
+    const std::string& game_label(const std::string& game) const {
+        const auto it = game_labels_.find(game);
+        return (it != game_labels_.end() && !it->second.empty()) ? it->second : server_label_;
+    }
+    void set_game_motd(const std::string& game, const std::string& motd) {
+        const std::string clean = sanitize_field(motd, 120);
+        if (clean.empty()) {
+            game_motds_.erase(game);
+        } else {
+            game_motds_[game] = clean;
+        }
+    }
+    const std::string& game_motd(const std::string& game) const {
+        const auto it = game_motds_.find(game);
+        return (it != game_motds_.end() && !it->second.empty()) ? it->second : motd_;
+    }
     void set_max_rooms(std::size_t max_rooms) {
         max_rooms_ = std::max<std::size_t>(1, std::min<std::size_t>(kMaxTotalRooms, max_rooms));
     }
@@ -927,12 +951,14 @@ private:
                 return;
             }
             const auto [listed, total] = count_rooms(game);
+            const std::string& label = game_label(game);
+            const std::string& motd = game_motd(game);
             std::string pong = "PSYRELAY1|PONG|" + std::to_string(listed) + "|" + std::to_string(total);
-            if (!server_label_.empty() || !motd_.empty()) {
-                pong += "|" + server_label_;
+            if (!label.empty() || !motd.empty()) {
+                pong += "|" + label;
             }
-            if (!motd_.empty()) {
-                pong += "|" + motd_;
+            if (!motd.empty()) {
+                pong += "|" + motd;
             }
             send_text(transport_, dgram.from, pong);
             return;
@@ -971,6 +997,37 @@ private:
                          std::to_string(room_limit(rule.id));
             }
             send_text(transport_, dgram.from, reply, Answer::Proven);
+            return;
+        }
+
+        if (cmd == "LOOKUP3") {
+            if (parts.size() < 4 || !is_valid_game_id(parts[2]) || !is_valid_room_code(parts[3])) return;
+            const std::string& game = parts[2];
+            const std::string& code = parts[3];
+            if (!serves(game)) {
+                send_text(transport_, dgram.from, "PSYRELAY1|UNSUPPORTED_GAME|" + game);
+                return;
+            }
+            if (!allow_listing(dgram.from, parts, 4)) return;
+            const auto it = rooms_.find(code);
+            if (it == rooms_.end()) {
+                send_text(transport_, dgram.from,
+                          count_code(dgram.from, code) ? "PSYRELAY1|NOTFOUND|" + code : "PSYRELAY1|RATE_LIMIT",
+                          Answer::Proven);
+                return;
+            }
+            const RelayRoom& room = it->second;
+            if (!room.is_public && !count_code(dgram.from, code)) {
+                send_text(transport_, dgram.from, "PSYRELAY1|RATE_LIMIT", Answer::Proven);
+                return;
+            }
+            std::ostringstream oss;
+            oss << "PSYRELAY1|ROOM|" << room.room_code << "|" << room.game << "|" << room.version << "|"
+                << static_cast<unsigned>(room.player_count) << "|" << static_cast<unsigned>(room.max_players) << "|"
+                << (room.has_password ? "1" : "0") << "|" << room.gamemode << "|" << room.host_level << "|"
+                << room.host_name << "|" << room.server_name;
+            if (room.host_ping_ms) oss << "|" << room.host_ping_ms;
+            send_text(transport_, dgram.from, oss.str(), Answer::Proven);
             return;
         }
 
@@ -1300,6 +1357,8 @@ private:
     std::chrono::steady_clock::time_point last_reload_check_{std::chrono::steady_clock::now()};
     std::string server_label_;
     std::string motd_;
+    std::unordered_map<std::string, std::string> game_labels_;
+    std::unordered_map<std::string, std::string> game_motds_;
     std::random_device random_;
     bool private_only_ = false;
     std::array<SendBudget, static_cast<std::size_t>(Answer::Count)> send_budgets_{};
