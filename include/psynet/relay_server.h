@@ -199,6 +199,10 @@ public:
     }
     bool load_blocklist_file(const std::string& path) {
         blocklist_path_ = path;
+        if (!content_filter_.load_from_file(path)) {
+            blocklist_has_mtime_ = false;
+            return false;
+        }
         std::error_code ec;
         const auto mtime = std::filesystem::last_write_time(path, ec);
         std::error_code ec_sz;
@@ -210,7 +214,7 @@ public:
         } else {
             blocklist_has_mtime_ = false;
         }
-        return content_filter_.load_from_file(path);
+        return true;
     }
     void set_private_only(bool value) { private_only_ = value; }
     void load_blocklist_text(const std::string& text) { content_filter_.load_extra_text(text); }
@@ -218,6 +222,12 @@ public:
 
     bool load_ip_banlist_file(const std::string& path) {
         banlist_path_ = path;
+        std::string text;
+        if (!read_bounded_file(path, kMaxBanlistFileBytes, text)) {
+            banlist_has_mtime_ = false;
+            return false;
+        }
+        load_ip_banlist_text(text);
         std::error_code ec;
         const auto mtime = std::filesystem::last_write_time(path, ec);
         std::error_code ec_sz;
@@ -229,9 +239,6 @@ public:
         } else {
             banlist_has_mtime_ = false;
         }
-        std::string text;
-        if (!read_bounded_file(path, kMaxBanlistFileBytes, text)) return false;
-        load_ip_banlist_text(text);
         return true;
     }
 
@@ -591,7 +598,7 @@ private:
         auto& room = it->second;
         const bool from_host = (d.from == room.host_endpoint);
         if (!request) {
-            const std::size_t scale = from_host ? std::max<std::size_t>(1, room.routes.size()) : 1;
+            const std::size_t scale = from_host ? std::max<std::size_t>(1, joined_count(room)) : 1;
             if (!check_relay_rate_limit(d.from, scale)) return;
         }
         const auto id_at = p.begin() + 6 + p[5];
