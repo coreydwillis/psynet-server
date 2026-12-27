@@ -655,8 +655,8 @@ private:
         auto& room = it->second;
         const bool from_host = d.from == room.host_endpoint;
         if (from_host) {
-            // A host sends to every player, so each of its rooms gets those players' shares together.
-            if (!request && !room.host_frames.take(1, max_relay_per_sec_ * std::max<std::size_t>(1, room.routes.size()))) {
+            // A host sends to every player, so each of its rooms gets the shares of its joined players together.
+            if (!request && !room.host_frames.take(1, max_relay_per_sec_ * std::max<std::size_t>(1, joined_count(room)))) {
                 drop();
                 return;
             }

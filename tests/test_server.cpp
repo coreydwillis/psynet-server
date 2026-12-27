@@ -520,7 +520,6 @@ void test_security_and_connectivity_hardening() {
     // Host relay packet cap scales with active client routes in the room.
     {
         RelayServer server;
-        server.set_relay_rate_limit(4);
         CHECK(server.start(0));
         Peer host(server), c1(server), c2(server);
         CHECK(host.ask(register3("SCALE1", "psychonauts")).starts_with(registered("SCALE1")));
@@ -531,7 +530,23 @@ void test_security_and_connectivity_hardening() {
         c2.send("PSY2Q" + r2);
         const std::string h2 = host.receive().substr(5);
 
+        // Complete join handshake for both clients so joined_count(room) == 2.
+        host.send("PSY2K" + h1);
+        CHECK(c1.receive() == "PSY2K" + r1);
+        c1.send("PSY2R" + r1);
+        CHECK(host.receive() == "PSY2R" + h1);
+        host.send("PSY2D" + h1 + "hi");
+        CHECK(c1.receive() == "PSY2D" + r1 + "hi");
+
+        host.send("PSY2K" + h2);
+        CHECK(c2.receive() == "PSY2K" + r2);
+        c2.send("PSY2R" + r2);
+        CHECK(host.receive() == "PSY2R" + h2);
+        host.send("PSY2D" + h2 + "hi");
+        CHECK(c2.receive() == "PSY2D" + r2 + "hi");
+
         // Wait for a fresh 1-second relay window, then send 4 packets to c1 and 4 to c2 (8 total).
+        server.set_relay_rate_limit(4);
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         int delivered = 0;
         for (int i = 0; i < 4; ++i) {

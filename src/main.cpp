@@ -8,6 +8,7 @@
 #include <fstream>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
@@ -327,13 +328,14 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
+    std::unique_ptr<psynet::RelayServer> server_ptr;
     try {
-        (void)std::random_device{}();
+        server_ptr = std::make_unique<psynet::RelayServer>();
     } catch (const std::exception& error) {
         std::cerr << "[psynet] The system has no source of randomness: " << error.what() << "\n";
         return 1;
     }
-    psynet::RelayServer server;
+    psynet::RelayServer& server = *server_ptr;
     server.set_max_rooms(max_rooms);
     if (relay_room_kbps) server.set_relay_room_bytes_per_sec(relay_room_kbps * 1024);
     if (relay_total_kbps) server.set_relay_total_bytes_per_sec(relay_total_kbps * 1024);
