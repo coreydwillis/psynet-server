@@ -24,6 +24,7 @@ services:
       PSYNET_MAX_ROOMS: ${PSYNET_MAX_ROOMS:-128}
       PSYNET_PRIVATE_ONLY: ${PSYNET_PRIVATE_ONLY:-0}
       PSYNET_RELAY_ROOM_KBPS: ${PSYNET_RELAY_ROOM_KBPS:-2048}
+      PSYNET_RELAY_RATE_LIMIT: ${PSYNET_RELAY_RATE_LIMIT:-400}
       PSYNET_RELAY_TOTAL_KBPS: ${PSYNET_RELAY_TOTAL_KBPS:-65536}
       PSYNET_BANLIST: /etc/psynet/banned-ips.txt
       PSYNET_BLOCKLIST: /etc/psynet/blocked-names.txt
@@ -32,6 +33,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
     logging: *logging
   stun:
     build:
@@ -42,6 +45,11 @@ services:
     restart: unless-stopped
     ports:
       - "3478:3478/udp"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
     logging: *logging

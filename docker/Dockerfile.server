@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends g++ \
 WORKDIR /src
 COPY include/ ./include/
 COPY src/ ./src/
-RUN g++ -O2 -std=c++20 -Wall -Wextra -Iinclude src/main.cpp src/udp_transport.cpp -o /psynet_server \
+RUN g++ -O2 -std=c++20 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now -Iinclude src/main.cpp src/udp_transport.cpp -o /psynet_server \
     && strip /psynet_server
 
 FROM debian:bookworm-slim

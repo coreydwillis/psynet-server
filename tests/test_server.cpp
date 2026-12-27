@@ -6,6 +6,12 @@
 #include <map>
 #include <string>
 #include <thread>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #ifdef __linux__
 #include <arpa/inet.h>
@@ -461,6 +467,119 @@ void test_menu_players() {
     CHECK(server.menu_player_count() == RelayServer::kMaxMenuPlayersPerIp);
 }
 
+void test_security_and_connectivity_hardening() {
+    // IPv4 canonicalization rejects non-canonical/invalid strings and trims whitespace.
+    CHECK(UdpTransport::canonicalize_ipv4("127.0.0.1") == "127.0.0.1");
+    CHECK(UdpTransport::canonicalize_ipv4("  10.0.0.5 \r\n") == "10.0.0.5");
+    CHECK(UdpTransport::canonicalize_ipv4("0177.0.0.1").empty());
+    CHECK(UdpTransport::canonicalize_ipv4("localhost").empty());
+    CHECK(UdpTransport::canonicalize_ipv4("999.1.1.1").empty());
+
+    // Content filter strips combining diacritical marks and preserves bundled entries on extra reload.
+    {
+        RelayServer server;
+        server.load_blocklist_text("custombad");
+        CHECK(server.start(0));
+        Peer peer(server);
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|psychonauts|1") ==
+              "PSYRELAY1|BLOCKED_NAME|R-1");
+        // "custombad" with UTF-8 combining acute accent (U+0301 = \xCC\x81) after 'c'
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-2|1|8|coop|A|Jack|1|0|c\xCC\x81ustombad|psychonauts|1") ==
+              "PSYRELAY1|BLOCKED_NAME|R-2");
+        // U+1CD0 (Vedic Tone Karshana, category Mn, UTF-8 \xE1\xB3\x90) inside a multi-word name
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-3|1|8|coop|A|Jack|1|0|hello c\xE1\xB3\x90ustombad|psychonauts|1") ==
+              "PSYRELAY1|BLOCKED_NAME|R-3");
+    }
+
+    // Banning an IP immediately evicts active rooms, relay routes, and menu players.
+    {
+        RelayServer server;
+        CHECK(server.start(0));
+        Peer host(server), client(server);
+        CHECK(host.ask(register3("EVICT1", "psychonauts")).starts_with(registered("EVICT1")));
+        const std::string route = std::string("\x06") + "EVICT1" + std::string(16, 'e');
+        client.send("PSY2Q" + route);
+        CHECK(host.receive().starts_with(std::string("PSY2Q\x06") + "EVICT1"));
+        const std::string menu = "PSYRELAY1|MENU|psychonauts|7|Raz|raz,1,2,3";
+        const std::string ch = host.ask(menu);
+        CHECK(ch.starts_with(kChallenge));
+        CHECK(host.ask(menu + "|" + ch.substr(kChallenge.size())) == "PSYRELAY1|MENU");
+        CHECK(server.active_room_count() == 1 && server.menu_player_count() == 1);
+
+        server.ban_ip(" 127.0.0.1 ");
+        CHECK(server.active_room_count() == 0 && server.menu_player_count() == 0);
+        CHECK(host.ask("PSYRELAY1|PING|psychonauts").empty());
+    }
+
+    // Host relay packet cap scales with active client routes in the room.
+    {
+        RelayServer server;
+        CHECK(server.start(0));
+        Peer host(server), c1(server), c2(server);
+        CHECK(host.ask(register3("SCALE1", "psychonauts")).starts_with(registered("SCALE1")));
+        const std::string r1 = std::string("\x06") + "SCALE1" + std::string(16, '1');
+        const std::string r2 = std::string("\x06") + "SCALE1" + std::string(16, '2');
+        c1.send("PSY2Q" + r1);
+        const std::string q1 = host.receive();
+        CHECK(q1.starts_with(std::string("PSY2Q\x06") + "SCALE1") && q1.size() == 5 + r1.size());
+        const std::string host_r1 = q1.substr(5);
+        c2.send("PSY2Q" + r2);
+        const std::string q2 = host.receive();
+        CHECK(q2.starts_with(std::string("PSY2Q\x06") + "SCALE1") && q2.size() == 5 + r2.size());
+        const std::string host_r2 = q2.substr(5);
+
+        // Complete join handshake for both clients so joined_count(room) == 2.
+        host.send("PSY2K" + host_r1);
+        CHECK(c1.receive() == "PSY2K" + r1);
+        c1.send("PSY2R" + r1);
+        CHECK(host.receive() == "PSY2R" + host_r1);
+        host.send("PSY2D" + host_r1 + "hi");
+        CHECK(c1.receive() == "PSY2D" + r1 + "hi");
+
+        host.send("PSY2K" + host_r2);
+        CHECK(c2.receive() == "PSY2K" + r2);
+        c2.send("PSY2R" + r2);
+        CHECK(host.receive() == "PSY2R" + host_r2);
+        host.send("PSY2D" + host_r2 + "hi");
+        CHECK(c2.receive() == "PSY2D" + r2 + "hi");
+
+        // Wait for a fresh 1-second relay window, then send 4 packets to c1 and 4 to c2 (8 total).
+        server.set_relay_rate_limit(4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        int delivered = 0;
+        for (int i = 0; i < 4; ++i) {
+            host.send("PSY2D" + host_r1 + "a");
+            if (!c1.receive().empty()) ++delivered;
+            host.send("PSY2D" + host_r2 + "b");
+            if (!c2.receive().empty()) ++delivered;
+        }
+        CHECK(delivered == 8);
+    }
+
+    // UdpTransport::wait_readable returns false when idle, and poll_receive drains >8 empty datagrams to reach real data.
+    {
+        UdpTransport rx, tx;
+        CHECK(rx.bind(0) && tx.bind(0));
+        CHECK(!rx.wait_readable(10));
+#ifndef _WIN32
+        const int raw = ::socket(AF_INET, SOCK_DGRAM, 0);
+        CHECK(raw >= 0);
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(rx.local_port());
+        CHECK(::inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) == 1);
+        for (int i = 0; i < 12; ++i) {
+            CHECK(::sendto(raw, "", 0, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) == 0);
+        }
+        ::close(raw);
+#endif
+        CHECK(tx.send_to({"127.0.0.1", rx.local_port()}, {'o', 'k'}));
+        CHECK(rx.wait_readable(100));
+        ReceivedDatagram d;
+        CHECK(rx.poll_receive(d) && d.payload.size() == 2);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -478,5 +597,6 @@ int main() {
     test_code_guesses();
     test_host_ping();
     test_menu_players();
+    test_security_and_connectivity_hardening();
     std::cout << "All server tests passed\n";
 }
