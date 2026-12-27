@@ -2,7 +2,7 @@
 
 A small UDP server that lets players host and find online games without port forwarding. One server can list rooms for several games, and each game's launcher sees only its own rooms.
 
-It's used by [Brain Tumbler](https://github.com/coreydwillis/brain-tumbler) (Psychonauts). [DCotE Launcher](https://github.com/coreydwillis/DCotE-Launcher) (Call of Cthulhu: Dark Corners of the Earth) support is being built. The server was split out of psycoopdx and needs no game files.
+[Brain Tumbler](https://github.com/coreydwillis/brain-tumbler) (Psychonauts) and [DCotE Launcher](https://github.com/coreydwillis/DCotE-Launcher) (Call of Cthulhu: Dark Corners of the Earth, from 0.7.2) use it for online rooms. The server was split out of Brain Tumbler, which was called psycoopdx then, and needs no game files.
 
 It does three things:
 

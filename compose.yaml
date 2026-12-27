@@ -29,8 +29,6 @@ services:
     volumes:
       - "${PSYNET_ADMIN_DIR:-./admin}:/etc/psynet:ro"
     read_only: true
-    mem_limit: 256m
-    pids_limit: 32
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     logging: *logging
@@ -38,13 +36,11 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.stun
+    # Leaves out what no game uses, so answers are short and little use for flooding someone else.
+    command: ["--no-rfc5780", "--no-stun-backward-compatibility", "--response-origin-only-with-rfc5780"]
     restart: unless-stopped
     ports:
-      - "0.0.0.0:3478:3478/udp"
-    read_only: true
-    tmpfs: [/tmp]
-    mem_limit: 256m
-    pids_limit: 128
+      - "3478:3478/udp"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     logging: *logging
