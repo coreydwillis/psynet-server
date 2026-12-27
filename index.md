@@ -67,4 +67,4 @@ It shows what's new and asks first. If the new version doesn't start properly, i
 
 ## Add Another Game
 
-Pick a short ID, send it with each room, and add it to `PSYNET_GAMES`. The server needs no code change. The [protocol](docs/protocol.md) has every message.
+Pick a short ID, send it with each room, and add it to `PSYNET_GAMES`. The server needs no code change. The [protocol](docs/protocol.md) has every message, and [Your Own Game or Version](CONTRIBUTING.md) has all the steps, also for copies of a game that's here.

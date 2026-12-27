@@ -444,7 +444,8 @@ int main(int argc, char** argv) {
     for (const auto& rule : server.games()) {
         if (!psynet::find_known_game(rule.id)) {
             std::cerr << "[psynet] Warning: game '" << rule.id
-                      << "' is not in the built-in registry (games.json); serving it anyway\n";
+                      << "' is not in the built-in registry (games.json); serving it anyway.\n"
+                      << "[psynet] To add it, see https://github.com/coreydwillis/psynet-server/blob/main/CONTRIBUTING.md\n";
         }
     }
     if (!server.motd().empty()) {

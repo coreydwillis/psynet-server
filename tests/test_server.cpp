@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #ifndef _WIN32
@@ -135,6 +136,39 @@ void test_rooms_stay_in_their_game() {
     CHECK(find_known_game("psychonauts") != nullptr && game_display_name("psychonauts") == "Psychonauts");
     CHECK(find_known_game("dcote") != nullptr && find_known_game("custom_game") == nullptr);
     CHECK(game_display_name("custom_game") == "custom_game");
+}
+
+// Every game in the registry, so a new one is covered as soon as it's added there.
+void test_known_games() {
+    std::string everything;
+    for (const auto& game : kKnownGames) {
+        CHECK(is_valid_game_id(game.id) && !game.display_name.empty() && game.project_url.starts_with("https://"));
+        CHECK(game.min_protocol_version >= 1 && game.min_protocol_version <= game.current_protocol_version);
+        CHECK(find_known_game(game.id) == &game); // no ID is there twice
+        everything += (everything.empty() ? "" : ",") + std::string(game.id);
+    }
+    RelayServer all;
+    set_games(all, everything);
+    CHECK(all.start(0));
+    std::vector<std::unique_ptr<Peer>> hosts;
+    for (const auto& game : kKnownGames) {
+        const std::string id(game.id);
+        hosts.push_back(std::make_unique<Peer>(all));
+        CHECK(hosts.back()->ask(register3("ROOM-" + id, id)).starts_with(registered("ROOM-" + id)));
+
+        RelayServer others;
+        set_games(others, "another-game");
+        CHECK(others.start(0));
+        Peer refused(others);
+        CHECK(refused.ask(register3("ROOM-" + id, id)) == "PSYRELAY1|UNSUPPORTED_GAME|" + id);
+        CHECK(refused.ask("PSYRELAY1|LIST3|" + id) == "PSYRELAY1|UNSUPPORTED_GAME|" + id);
+    }
+    Peer browser(all);
+    for (const auto& game : kKnownGames) {
+        const std::string id(game.id);
+        const auto rooms = browser.list("PSYRELAY1|LIST3|" + id);
+        CHECK(rooms.size() == 1 && rooms.contains("ROOM-" + id)); // its own, and no other game's
+    }
 }
 
 void test_server_for_one_game() {
@@ -845,6 +879,7 @@ void test_http_status_and_metrics() {
 int main() {
     test_games_setting();
     test_rooms_stay_in_their_game();
+    test_known_games();
     test_server_for_one_game();
     test_address_limits();
     test_room_limits();

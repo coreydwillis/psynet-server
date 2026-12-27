@@ -37,13 +37,14 @@ Set `PSYNET_GAMES` in `.env`, then run `docker compose up -d --wait`. Applying a
 | `PSYNET_GAMES=psychonauts, dcote` | Both, with half of `PSYNET_MAX_ROOMS` each |
 | `PSYNET_GAMES=psychonauts:96, dcote:32` | Both, with their own room limits |
 
-To add another game, add its ID to the list. The server needs no code change. An ID is up to 16 characters from `a-z`, `0-9`, `-` and `_`. The game has to send that ID, as described in the [protocol](docs/protocol.md).
+To add another game, add its ID to the list. The server needs no code change. An ID is up to 16 characters from `a-z`, `0-9`, `-` and `_`. The game has to send that ID, as described in the [protocol](docs/protocol.md). [Your Own Game or Version](CONTRIBUTING.md) has all the steps, for new games and for copies of one that's here.
 
 The server refuses games that aren't listed, and won't start if the list has a mistake in it.
 
 ## More
 
 - [Run and moderate a server](docs/admin-guide.md): updates, bans, blocked names, all settings, and moving from psycoopdx's `deploy` folder
+- [Your own game or version](CONTRIBUTING.md): copying a game, adding one, and a server for it
 - [Protocol](docs/protocol.md): how a game registers, lists and joins rooms
 - [Security](SECURITY.md): what the server protects, and what it doesn't
 
