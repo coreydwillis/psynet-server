@@ -16,7 +16,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <iterator>
 #include <sstream>
@@ -134,6 +133,8 @@ public:
         code_counts_.clear();
         send_budgets_ = {};
         send_failures_ = 0;
+        relayed_total_ = {};
+        joins_total_ = {};
         return transport_.bind(port);
     }
 
@@ -513,15 +514,12 @@ private:
     // so waiting for a friend's room costs nothing.
     bool count_code(const Endpoint& from, const std::string& code) {
         auto& use = code_counts_.at(from.ip, std::chrono::steady_clock::now());
-        const auto id = static_cast<std::uint32_t>(std::hash<std::string>{}(code)) | 1u;
+        const auto id = static_cast<std::uint32_t>(id_key_(code)) | 1u;
         if (use.last != id) {
             use.last = id;
             ++use.amount;
         }
         return use.amount <= max_code_guesses_;
-    }
-    bool codes_used_up(const Endpoint& from) {
-        return code_counts_.at(from.ip, std::chrono::steady_clock::now()).amount >= max_code_guesses_;
     }
 
     static bool read_player_count(std::string_view input, unsigned& value) {
@@ -617,8 +615,8 @@ private:
             sent = forward(route->second.endpoint, route->first);
         } else {
             if (request && !routes.count(id)) {
-                // The same answer whether an unlisted room exists or not.
-                if (!room.is_public && codes_used_up(d.from)) {
+                // Counted like a missing room, so the answers don't differ.
+                if (!room.is_public && !count_code(d.from, code)) {
                     send_text(transport_, d.from, "PSYRELAY1|RATE_LIMIT");
                     return;
                 }
@@ -988,8 +986,9 @@ private:
     // than a quarter of the room's share, or much at all before they have joined.
     bool take_player_budget(RelayRoom& room, RelayClientEntry& route, char type, std::size_t bytes) {
         if (type == 'Q') {
+            // An eighth of the server's total is for these, so they can't use up what players need.
             return (room.join_requests.take(bytes, kJoinRequestBytesPerSec) &&
-                    relayed_total_.take(bytes, relay_total_bytes_per_sec_)) || drop();
+                    joins_total_.take(bytes, relay_total_bytes_per_sec_ / 8)) || drop();
         }
         // Always enough for one full frame, however low the room's limit is
         const std::size_t limit = route.joined ? std::max(relay_room_bytes_per_sec_ / 4, kMaxRelayPacketBytes + 128)
@@ -1078,7 +1077,7 @@ private:
 
     bool take_room_relay_budget(RelayRoom& room, std::size_t bytes) {
         return (room.relayed.take(bytes, relay_room_bytes_per_sec_) &&
-                relayed_total_.take(bytes, relay_total_bytes_per_sec_)) || drop();
+                relayed_total_.take(bytes, relay_total_bytes_per_sec_ - relay_total_bytes_per_sec_ / 8)) || drop();
     }
 
     void check_hot_reload() {
@@ -1184,6 +1183,7 @@ private:
     float room_ttl_sec_ = 30.0f;
     std::size_t relay_total_bytes_per_sec_ = kDefaultRelayTotalBytesPerSec;
     ByteBudget relayed_total_;
+    ByteBudget joins_total_;
     std::chrono::steady_clock::time_point started_at_{std::chrono::steady_clock::now()};
     std::uint64_t relayed_packets_ = 0;
     std::uint64_t rate_limited_drops_ = 0;
