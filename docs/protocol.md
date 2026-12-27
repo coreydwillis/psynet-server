@@ -54,7 +54,7 @@ server  PSYRELAY1|LOBBY|<code>|0.0.0.0|27777|<players>|<max>|<mode>|<level>|<hos
 server  PSYRELAY1|LIST_END|<count>
 ```
 
-Answer the challenge from the same socket within 3 seconds. A token matches `[0-9]{1,20}-[0-9]{1,20}` and works once.
+Answer the challenge from the same socket within 4 seconds. A token matches `[0-9]{1,20}-[0-9]{1,20}`, and works only for the address and port it was sent to.
 
 There's one `LOBBY` message per room, up to 64. The address and port are placeholders. Datagrams can be lost, so compare the number of rooms with `count`, and ignore fields you don't know after `version`.
 
