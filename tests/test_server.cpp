@@ -198,6 +198,11 @@ void test_ownership_bans_and_rate() {
     server.load_ip_banlist_text("198.51.100.0/24\n127.0.0.99/8 # range\n1.2.3\n1.2.3.256\n10.0.0.0/33\n0.0.0.0/0\n::1\nhost\n\n# note\n");
     CHECK(server.banned_ip_count() == 2 && server.skipped_ban_count() == 6);
     CHECK(attacker.ask("PSYRELAY1|PING|psychonauts").empty());
+    std::string many;
+    for (int i = 0; i < 1005; ++i) many += "10." + std::to_string(i / 256) + "." + std::to_string(i % 256) + ".0/24\n";
+    RelayServer full;
+    full.load_ip_banlist_text(many);
+    CHECK(full.banned_ip_count() == RelayServer::kMaxBannedRanges && full.skipped_ban_count() == 5);
     server.unban_ip("127.0.0.0/8");
     CHECK(attacker.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|0|0");
     server.load_ip_banlist_text("");

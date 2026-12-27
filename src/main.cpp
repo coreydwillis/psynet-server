@@ -349,7 +349,7 @@ int main(int argc, char** argv) {
                       << " IP banlist entries from " << banlist_path << "\n";
             if (server.skipped_ban_count()) {
                 std::cout << "[psynet] Skipped " << server.skipped_ban_count()
-                          << " ban lines that aren't an IPv4 address or range\n";
+                          << " ban lines. They aren't an IPv4 address or range, or the list is full\n";
             }
         } else {
             std::cout << "[psynet] Watching IP banlist path " << banlist_path

@@ -87,6 +87,7 @@ public:
     static constexpr std::size_t kMaxRelayPacketBytes = 2048;
 
     static constexpr std::size_t kMaxBanlistEntries = 20000;
+    static constexpr std::size_t kMaxBannedRanges = 1000; // checked one by one for every message
     static constexpr std::size_t kMaxBanlistFileBytes = 512 * 1024;
 
     bool start(std::uint16_t port = kDefaultPort) {
@@ -173,7 +174,9 @@ public:
         } else {
             blocklist_has_mtime_ = false;
         }
-        return content_filter_.load_from_file(path);
+        if (content_filter_.load_from_file(path)) return true;
+        blocklist_has_mtime_ = false; // so it's tried again
+        return false;
     }
     void set_private_only(bool value) { private_only_ = value; }
     void load_blocklist_text(const std::string& text) { content_filter_.load_extra_text(text); }
@@ -202,13 +205,13 @@ public:
     }
 
     // One IPv4 address or range (203.0.113.0/24) per line, with an optional note after #.
-    // Lines that are neither are skipped and counted, so a mistake shows up in the log.
+    // Lines that are neither, or too many to keep, are skipped and counted, so a mistake shows up in the log.
     void load_ip_banlist_text(const std::string& text) {
         banned_ips_.clear();
         banned_ranges_.clear();
         skipped_bans_ = 0;
         std::size_t pos = 0;
-        while (pos < text.size() && banned_ip_count() < kMaxBanlistEntries) {
+        while (pos < text.size()) {
             const std::size_t nl = text.find('\n', pos);
             std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
             const std::size_t hash = line.find('#');
@@ -485,13 +488,15 @@ private:
 
     bool add_ban(const std::string& entry) {
         if (const std::string ip = UdpTransport::canonicalize_ipv4(entry); !ip.empty()) {
+            if (banned_ips_.size() >= kMaxBanlistEntries) return banned_ips_.count(ip) > 0;
             banned_ips_.insert(ip);
             return true;
         }
         IpRange range;
         if (!read_ip_range(entry, range)) return false;
-        if (std::find(banned_ranges_.begin(), banned_ranges_.end(), range) == banned_ranges_.end())
-            banned_ranges_.push_back(range);
+        if (std::find(banned_ranges_.begin(), banned_ranges_.end(), range) != banned_ranges_.end()) return true;
+        if (banned_ranges_.size() >= kMaxBannedRanges) return false;
+        banned_ranges_.push_back(range);
         return true;
     }
 
@@ -1059,7 +1064,7 @@ private:
                                   << " entries) from " << banlist_path_ << "\n";
                         if (skipped_bans_) {
                             std::cout << "[psynet] Skipped " << skipped_bans_
-                                      << " ban lines that aren't an IPv4 address or range\n";
+                                      << " ban lines. They aren't an IPv4 address or range, or the list is full\n";
                         }
                         std::cout.flush();
                     }

@@ -75,7 +75,11 @@ def parse_ip_line(line: str) -> str:
     body = line.split("#", 1)[0].strip()
     if not body:
         return ""
-    return body.split()[0]
+    entry = body.split()[0]
+    try:
+        return parse_ban(entry)  # the way the server reads it, so 203.0.113.42/24 matches 203.0.113.0/24
+    except ValueError:
+        return entry
 
 
 def read_lines(path: Path) -> list[str]:
