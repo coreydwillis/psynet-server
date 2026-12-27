@@ -104,10 +104,15 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 | `PSYNET_GAMES` | `psychonauts, dcote` | Accepted games, each with an optional room limit |
 | `PSYNET_MAX_ROOMS` | `128` | Rooms for all games together, up to 1024 |
 | `PSYNET_RELAY_ROOM_KBPS` | `2048` | Relayed traffic one room may use, in KiB a second |
-| `PSYNET_NAME`, `PSYNET_MOTD` | | Name and message shown to players |
+| `PSYNET_NAME` | `PsyNet 2 Community` | Server name shown to players |
+| `PSYNET_MOTD` | none | Message shown to players |
 | `PSYNET_PRIVATE_ONLY` | `0` | `1` hides every room from the lists |
 | `PSYNET_ADMIN_DIR` | `./admin` | Folder with the ban and name lists |
 
-`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_ROOM_KBPS` has no flag, and `--config` reads the settings from a file. Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
+`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_ROOM_KBPS` has no flag.
+
+`--config` reads `port`, `name`, `games`, `motd`, `max_rooms`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
+
+Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
 
 `PSYNET_STATUS_JSON` writes a status file for dashboards every 5 seconds. It includes totals for each game, and the game and version of each public room.
