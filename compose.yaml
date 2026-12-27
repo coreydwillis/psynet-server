@@ -20,6 +20,10 @@ services:
     environment:
       PSYNET_NAME: ${PSYNET_NAME:-PsyNet 2 Community}
       PSYNET_MOTD: ${PSYNET_MOTD:-}
+      PSYNET_NAME_psychonauts: ${PSYNET_NAME_psychonauts:-}
+      PSYNET_MOTD_psychonauts: ${PSYNET_MOTD_psychonauts:-}
+      PSYNET_NAME_dcote: ${PSYNET_NAME_dcote:-}
+      PSYNET_MOTD_dcote: ${PSYNET_MOTD_dcote:-}
       PSYNET_GAMES: ${PSYNET_GAMES:-psychonauts, dcote}
       PSYNET_MAX_ROOMS: ${PSYNET_MAX_ROOMS:-128}
       PSYNET_PRIVATE_ONLY: ${PSYNET_PRIVATE_ONLY:-0}

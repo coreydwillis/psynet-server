@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 
 namespace {
 
@@ -86,6 +87,8 @@ int main(int argc, char** argv) {
             config_path = argv[++i];
         }
     }
+    std::unordered_map<std::string, std::string> game_names;
+    std::unordered_map<std::string, std::string> game_motds;
     if (!config_path.empty()) {
         std::ifstream cfg(config_path);
         if (!cfg.is_open()) {
@@ -140,6 +143,10 @@ int main(int argc, char** argv) {
                     std::cerr << "[psynet] Invalid relay_rate_limit in config: '" << v << "' (expected 1..100000)\n";
                     return 1;
                 }
+            } else if (k.rfind("name_", 0) == 0 && k.size() > 5) {
+                game_names[k.substr(5)] = v;
+            } else if (k.rfind("motd_", 0) == 0 && k.size() > 5) {
+                game_motds[k.substr(5)] = v;
             }
         }
     }
@@ -351,6 +358,20 @@ int main(int argc, char** argv) {
     }
     if (!motd.empty()) {
         server.set_motd(motd);
+    }
+    for (const auto& rule : server.games()) {
+        if (const auto it = game_names.find(rule.id); it != game_names.end() && !it->second.empty()) {
+            server.set_game_label(rule.id, it->second);
+        }
+        if (const auto it = game_motds.find(rule.id); it != game_motds.end() && !it->second.empty()) {
+            server.set_game_motd(rule.id, it->second);
+        }
+        if (const char* v = setting(("NAME_" + rule.id).c_str()); v && *v) {
+            server.set_game_label(rule.id, v);
+        }
+        if (const char* v = setting(("MOTD_" + rule.id).c_str()); v && *v) {
+            server.set_game_motd(rule.id, v);
+        }
     }
     if (!blocklist_path.empty()) {
         if (server.load_blocklist_file(blocklist_path)) {

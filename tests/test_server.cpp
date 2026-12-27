@@ -664,6 +664,60 @@ void test_content_filter_hardening() {
     CHECK(watcher.ask(m2) == "PSYRELAY1|MENU");
 }
 
+void test_lookup3_and_per_game_branding() {
+    RelayServer server;
+    set_games(server, "psychonauts, dcote");
+    server.set_code_guess_limit(5); // 3 room registrations on 127.0.0.1 + 2 missing-code lookups
+    server.set_server_label("Global Relay");
+    server.set_motd("Global MOTD");
+    server.set_game_label("dcote", "Innsmouth Relay");
+    server.set_game_motd("dcote", "Beware the deep");
+    CHECK(server.start(0));
+
+    Peer host(server), dcote_host(server), hidden(server), client(server);
+
+    // Per-game name and MOTD overrides in PING, with fallback to server-wide values.
+    CHECK(client.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|0|0|Global Relay|Global MOTD");
+    CHECK(client.ask("PSYRELAY1|PING|dcote") == "PSYRELAY1|PONG|0|0|Innsmouth Relay|Beware the deep");
+    server.set_game_motd("dcote", "");
+    CHECK(client.ask("PSYRELAY1|PING|dcote") == "PSYRELAY1|PONG|0|0|Innsmouth Relay|Global MOTD");
+
+    // Register public psychonauts room, public dcote room, and unlisted psychonauts room.
+    CHECK(host.ask(register3("CAMP-1", "psychonauts", "12")).starts_with(registered("CAMP-1")));
+    CHECK(dcote_host.ask(register3("INNS-1", "dcote", "7")).starts_with(registered("INNS-1")));
+    CHECK(hidden.ask(register3("PRIV-1", "psychonauts", "9", "0")).starts_with(registered("PRIV-1")));
+    CHECK(host.ask("PSYRELAY1|HOST_PING|CAMP-1|37").empty());
+
+    const auto lookup = [&](Peer& p, const std::string& game, const std::string& code) {
+        const std::string cmd = "PSYRELAY1|LOOKUP3|" + game + "|" + code;
+        const std::string reply = p.ask(cmd);
+        if (!reply.starts_with(kChallenge)) return reply;
+        return p.ask(cmd + "|" + reply.substr(kChallenge.size()));
+    };
+
+    // Unsupported game is rejected cleanly.
+    CHECK(client.ask("PSYRELAY1|LOOKUP3|other|CAMP-1") == "PSYRELAY1|UNSUPPORTED_GAME|other");
+
+    // Lookup requires a challenge before answering.
+    CHECK(client.ask("PSYRELAY1|LOOKUP3|psychonauts|CAMP-1").starts_with(kChallenge));
+
+    // Public room lookup returns game, version, player count, password flag, details, and host ping (never host IP).
+    const std::string camp = lookup(client, "psychonauts", "CAMP-1");
+    CHECK(camp == "PSYRELAY1|ROOM|CAMP-1|psychonauts|12|1|8|0|coop|01_HOUSE|Jack|My room|37");
+    CHECK(!has(camp, "127.0.0.1"));
+
+    // Cross-game invite code lookup reveals the room's actual game so the launcher can warn the player.
+    CHECK(lookup(client, "psychonauts", "INNS-1") == "PSYRELAY1|ROOM|INNS-1|dcote|7|1|8|0|coop|01_HOUSE|Jack|My room");
+
+    // Unlisted room lookup works with the exact code, and shares the anti-enumeration guess limit with missing rooms.
+    CHECK(lookup(client, "psychonauts", "PRIV-1") == "PSYRELAY1|ROOM|PRIV-1|psychonauts|9|1|8|0|coop|01_HOUSE|Jack|My room");
+    CHECK(lookup(client, "psychonauts", "MISS-1") == "PSYRELAY1|NOTFOUND|MISS-1");
+    CHECK(lookup(client, "psychonauts", "MISS-2") == "PSYRELAY1|NOTFOUND|MISS-2");
+    CHECK(lookup(client, "psychonauts", "MISS-3") == "PSYRELAY1|RATE_LIMIT");
+    // Public rooms remain lookupable even after exhausting the unlisted/missing guess budget.
+    CHECK(lookup(client, "psychonauts", "CAMP-1") == camp);
+}
+
 } // namespace
 
 int main() {
@@ -683,5 +737,6 @@ int main() {
     test_menu_players();
     test_security_and_connectivity_hardening();
     test_content_filter_hardening();
+    test_lookup3_and_per_game_branding();
     std::cout << "All server tests passed\n";
 }
