@@ -214,12 +214,18 @@ public:
         } else {
             blocklist_has_mtime_ = false;
         }
-        if (content_filter_.load_from_file(path)) return true;
+        if (content_filter_.load_from_file(path)) {
+            evict_blocked_sessions();
+            return true;
+        }
         blocklist_has_mtime_ = false; // so it's tried again
         return false;
     }
     void set_private_only(bool value) { private_only_ = value; }
-    void load_blocklist_text(const std::string& text) { content_filter_.load_extra_text(text); }
+    void load_blocklist_text(const std::string& text) {
+        content_filter_.load_extra_text(text);
+        evict_blocked_sessions();
+    }
     std::size_t blocklist_size() const { return content_filter_.size(); }
 
     bool load_ip_banlist_file(const std::string& path) {
@@ -1125,6 +1131,23 @@ private:
         });
     }
 
+    void evict_blocked_sessions() {
+        if (content_filter_.empty()) return;
+        std::erase_if(rooms_, [this](const auto& entry) {
+            const auto& r = entry.second;
+            return content_filter_.contains_blocked(r.room_code) ||
+                   content_filter_.contains_blocked(r.gamemode) ||
+                   content_filter_.contains_blocked(r.host_level) ||
+                   content_filter_.contains_blocked(r.host_name) ||
+                   content_filter_.contains_blocked(r.server_name);
+        });
+        for (auto& [_, p] : menu_) {
+            if (!p.state.empty() && content_filter_.contains_blocked(p.name)) {
+                p.state.clear();
+            }
+        }
+    }
+
     void evict_stale_rooms() {
         const auto now = std::chrono::steady_clock::now();
         std::erase_if(menu_, [now](const auto& entry) { return now - entry.second.last_seen > std::chrono::seconds(5); });
@@ -1223,15 +1246,22 @@ private:
                         blocklist_mtime_ = mtime;
                         blocklist_file_size_ = sz;
                         blocklist_has_mtime_ = true;
+                        blocklist_unreadable_ = false;
+                        evict_blocked_sessions();
                         std::cout << "[psynet] Hot-reloaded word blocklist (" << content_filter_.size()
                                   << " entries) from " << blocklist_path_ << "\n";
                         std::cout.flush();
+                    } else if (!blocklist_unreadable_) {
+                        blocklist_unreadable_ = true;
+                        std::cerr << "[psynet] Could not reload word blocklist from " << blocklist_path_
+                                  << " (unreadable or over 512 KiB); keeping current list\n";
                     }
                 }
             } else if (blocklist_has_mtime_ && ec == std::errc::no_such_file_or_directory) {
                 content_filter_.reset_to_bundled();
                 blocklist_file_size_ = 0;
                 blocklist_has_mtime_ = false;
+                blocklist_unreadable_ = false;
                 std::cout << "[psynet] Word blocklist file removed; reverted to bundled list ("
                           << content_filter_.size() << " entries)\n";
                 std::cout.flush();
@@ -1266,6 +1296,7 @@ private:
     std::filesystem::file_time_type blocklist_mtime_{};
     std::uintmax_t blocklist_file_size_ = 0;
     bool blocklist_has_mtime_ = false;
+    bool blocklist_unreadable_ = false;
     std::chrono::steady_clock::time_point last_reload_check_{std::chrono::steady_clock::now()};
     std::string server_label_;
     std::string motd_;

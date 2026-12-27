@@ -43,7 +43,9 @@ public:
 
     void load_from_text(const std::string& text) {
         single_words_.clear();
+        collapsed_words_.clear();
         phrases_.clear();
+        std::unordered_set<std::string> seen_phrases;
         std::size_t pos = 0;
         std::size_t count = 0;
         while (pos < text.size() && count < kMaxBlocklistEntries) {
@@ -54,11 +56,19 @@ public:
                 const std::string norm = normalize_text(line);
                 if (norm.size() >= 2) {
                     if (norm.find(' ') != std::string::npos) {
-                        phrases_.push_back(norm);
-                    } else {
-                        single_words_.insert(norm);
+                        if (seen_phrases.insert(norm).second) {
+                            phrases_.push_back(norm);
+                            ++count;
+                        }
+                    } else if (single_words_.insert(norm).second) {
+                        if (norm.size() >= 4) {
+                            const std::string collapsed = collapse_runs(norm);
+                            if (collapsed.size() >= 4) {
+                                collapsed_words_.insert(collapsed);
+                            }
+                        }
+                        ++count;
                     }
-                    ++count;
                 }
             }
             if (nl == std::string::npos) break;
@@ -134,24 +144,130 @@ public:
         return it != end && cp >= it->lo && cp <= it->hi;
     }
 
-    // Normalizes case, strips combining marks and punctuation into word boundaries, and folds common leetspeak
-    // so simple substitutions (e.g. 0->o, 1->i, 3->e, 4->a, @->a, $->s) don't bypass the filter.
-    static std::string normalize_text(const std::string& raw) {
+    // Folds fullwidth ASCII, precomposed Latin diacritics, and common Cyrillic/Greek lookalikes to lowercase ASCII.
+    static char fold_confusable(std::uint32_t cp) {
+        if (cp >= 0xff01 && cp <= 0xff5e) cp -= 0xfee0;
+        if (cp <= 127) return static_cast<char>(std::tolower(static_cast<unsigned char>(cp)));
+        switch (cp) {
+            // Latin-1 Supplement & Latin Extended-A diacritics
+            case 0x00c0: case 0x00c1: case 0x00c2: case 0x00c3: case 0x00c4: case 0x00c5:
+            case 0x00e0: case 0x00e1: case 0x00e2: case 0x00e3: case 0x00e4: case 0x00e5:
+            case 0x0100: case 0x0101: case 0x0102: case 0x0103: case 0x0104: case 0x0105:
+            case 0x0410: case 0x0430: case 0x0391: case 0x03b1: // Cyrillic А/а, Greek Α/α
+                return 'a';
+            case 0x0412: case 0x0432: case 0x0392: case 0x03b2: // Cyrillic В/в, Greek Β/β
+                return 'b';
+            case 0x00c7: case 0x00e7: case 0x0106: case 0x0107: case 0x0108: case 0x0109:
+            case 0x010a: case 0x010b: case 0x010c: case 0x010d:
+            case 0x0421: case 0x0441: // Cyrillic С/с
+                return 'c';
+            case 0x010e: case 0x010f: case 0x0110: case 0x0111:
+                return 'd';
+            case 0x00c8: case 0x00c9: case 0x00ca: case 0x00cb:
+            case 0x00e8: case 0x00e9: case 0x00ea: case 0x00eb:
+            case 0x0112: case 0x0113: case 0x0114: case 0x0115: case 0x0116: case 0x0117:
+            case 0x0118: case 0x0119: case 0x011a: case 0x011b:
+            case 0x0415: case 0x0435: case 0x0401: case 0x0451: case 0x0395: case 0x03b5: // Cyrillic Е/е/Ё/ё, Greek Ε/ε
+                return 'e';
+            case 0x011c: case 0x011d: case 0x011e: case 0x011f: case 0x0120: case 0x0121:
+            case 0x0122: case 0x0123:
+                return 'g';
+            case 0x0124: case 0x0125: case 0x0126: case 0x0127:
+            case 0x041d: case 0x043d: case 0x0397: case 0x03b7: // Cyrillic Н/н, Greek Η/η
+                return 'h';
+            case 0x00cc: case 0x00cd: case 0x00ce: case 0x00cf:
+            case 0x00ec: case 0x00ed: case 0x00ee: case 0x00ef:
+            case 0x0128: case 0x0129: case 0x012a: case 0x012b: case 0x012c: case 0x012d:
+            case 0x012e: case 0x012f: case 0x0130: case 0x0131:
+            case 0x0406: case 0x0456: case 0x0407: case 0x0457: case 0x0399: case 0x03b9: // Cyrillic І/і/Ї/ї, Greek Ι/ι
+                return 'i';
+            case 0x0134: case 0x0135: case 0x0408: case 0x0458: // Cyrillic Ј/ј
+                return 'j';
+            case 0x0136: case 0x0137: case 0x041a: case 0x043a: case 0x039a: case 0x03ba: // Cyrillic К/к, Greek Κ/κ
+                return 'k';
+            case 0x0139: case 0x013a: case 0x013b: case 0x013c: case 0x013d: case 0x013e:
+            case 0x013f: case 0x0140: case 0x0141: case 0x0142:
+                return 'l';
+            case 0x041c: case 0x043c: case 0x039c: case 0x03bc: // Cyrillic М/м, Greek Μ/μ
+                return 'm';
+            case 0x00d1: case 0x00f1: case 0x0143: case 0x0144: case 0x0145: case 0x0146:
+            case 0x0147: case 0x0148: case 0x039d: case 0x03bd: // Greek Ν/ν
+                return 'n';
+            case 0x00d2: case 0x00d3: case 0x00d4: case 0x00d5: case 0x00d6: case 0x00d8:
+            case 0x00f2: case 0x00f3: case 0x00f4: case 0x00f5: case 0x00f6: case 0x00f8:
+            case 0x014c: case 0x014d: case 0x014e: case 0x014f: case 0x0150: case 0x0151:
+            case 0x041e: case 0x043e: case 0x039f: case 0x03bf: // Cyrillic О/о, Greek Ο/ο
+                return 'o';
+            case 0x0420: case 0x0440: case 0x03a1: case 0x03c1: // Cyrillic Р/р, Greek Ρ/ρ
+                return 'p';
+            case 0x0154: case 0x0155: case 0x0156: case 0x0157: case 0x0158: case 0x0159:
+                return 'r';
+            case 0x00df: case 0x015a: case 0x015b: case 0x015c: case 0x015d: case 0x015e:
+            case 0x015f: case 0x0160: case 0x0161: case 0x0405: case 0x0455: // ß, Cyrillic Ѕ/ѕ
+                return 's';
+            case 0x0162: case 0x0163: case 0x0164: case 0x0165: case 0x0166: case 0x0167:
+            case 0x0422: case 0x0442: case 0x03a4: case 0x03c4: // Cyrillic Т/т, Greek Τ/τ
+                return 't';
+            case 0x00d9: case 0x00da: case 0x00db: case 0x00dc:
+            case 0x00f9: case 0x00fa: case 0x00fb: case 0x00fc:
+            case 0x0168: case 0x0169: case 0x016a: case 0x016b: case 0x016c: case 0x016d:
+            case 0x016e: case 0x016f: case 0x0170: case 0x0171: case 0x0172: case 0x0173:
+            case 0x03a5: case 0x03c5: // Greek Υ/υ
+                return 'u';
+            case 0x0174: case 0x0175:
+                return 'w';
+            case 0x0425: case 0x0445: case 0x03a7: case 0x03c7: // Cyrillic Х/х, Greek Χ/χ
+                return 'x';
+            case 0x00dd: case 0x00fd: case 0x00ff: case 0x0176: case 0x0177: case 0x0178:
+            case 0x0423: case 0x0443: // Cyrillic У/у
+                return 'y';
+            case 0x0179: case 0x017a: case 0x017b: case 0x017c: case 0x017d: case 0x017e:
+            case 0x0396: case 0x03b6: // Greek Ζ/ζ
+                return 'z';
+            default:
+                return ' ';
+        }
+    }
+
+    static std::string collapse_runs(const std::string& s) {
         std::string out;
-        out.reserve(raw.size());
-        bool prev_space = true;
+        out.reserve(s.size());
+        for (char c : s) {
+            if (out.empty() || out.back() != c) out.push_back(c);
+        }
+        return out;
+    }
+
+    // Normalizes case, strips combining marks, folds diacritics/homoglyphs and leetspeak
+    // (0->o, 1->i, 3->e, 4->a, @->a, $->s, 5->s, 7->t, in-word !->i), and turns punctuation into word boundaries.
+    static std::string normalize_text(const std::string& raw) {
+        std::string folded;
+        folded.reserve(raw.size());
         for (std::size_t pos = 0; pos < raw.size();) {
             std::uint32_t cp = 0;
             if (!read_utf8(raw, pos, cp)) cp = ' ';
             if (is_combining_mark(cp)) continue;
-            if (cp >= 0xff01 && cp <= 0xff5e) cp -= 0xfee0;
-            char m = cp <= 127 ? static_cast<char>(std::tolower(static_cast<unsigned char>(cp))) : ' ';
-            if (m == '@' || m == '4') m = 'a';
+            folded.push_back(fold_confusable(cp));
+        }
+
+        const auto is_word_char = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '@' || c == '$';
+        };
+
+        std::string out;
+        out.reserve(folded.size());
+        bool prev_space = true;
+        for (std::size_t i = 0; i < folded.size(); ++i) {
+            char m = folded[i];
+            if (m == '!' && i > 0 && i + 1 < folded.size() && is_word_char(folded[i - 1]) && is_word_char(folded[i + 1])) {
+                m = 'i';
+            } else if (m == '@' || m == '4') m = 'a';
             else if (m == '3') m = 'e';
             else if (m == '1') m = 'i';
             else if (m == '0') m = 'o';
             else if (m == '$' || m == '5') m = 's';
             else if (m == '7') m = 't';
+
             if ((m >= 'a' && m <= 'z') || (m >= '0' && m <= '9')) {
                 out.push_back(m);
                 prev_space = false;
@@ -164,7 +280,7 @@ public:
         return out;
     }
 
-    // Returns true if candidate text contains a blocked word (whole-token or compact match)
+    // Returns true if candidate text contains a blocked word (whole-token, stretched, adjacent split, or compact match)
     // or blocked multi-word phrase.
     bool contains_blocked(const std::string& candidate) const {
         if (empty() || candidate.empty()) return false;
@@ -179,33 +295,73 @@ public:
             }
         }
 
-        // 2. Check individual tokens (whole-word match avoids false positives like "class" or "Scunthorpe")
-        std::size_t pos = 0;
-        while (pos < norm.size()) {
+        // 2. Tokenize and check individual tokens (whole-word + stretched repeated-character forms)
+        std::vector<std::string> tokens;
+        for (std::size_t pos = 0; pos < norm.size();) {
             const std::size_t sp = norm.find(' ', pos);
-            const std::string tok = (sp == std::string::npos) ? norm.substr(pos) : norm.substr(pos, sp - pos);
-            if (!tok.empty() && single_words_.find(tok) != single_words_.end()) {
-                return true;
+            std::string tok = (sp == std::string::npos) ? norm.substr(pos) : norm.substr(pos, sp - pos);
+            if (!tok.empty()) {
+                if (matches_single_or_stretched(tok)) return true;
+                tokens.push_back(std::move(tok));
             }
             if (sp == std::string::npos) break;
             pos = sp + 1;
         }
 
-        // 3. Check space-stripped compact form against exact blocked words >= 4 chars
-        // (catches obfuscation like "b a d w o r d" or "b_a_d_w_o_r_d")
+        // 3. Join runs of >= 3 consecutive 1-character tokens (catches "my f.u.c.k room", "hi n-i-g-g-e-r")
+        for (std::size_t i = 0; i < tokens.size();) {
+            if (tokens[i].size() == 1) {
+                std::size_t j = i;
+                std::string run;
+                while (j < tokens.size() && tokens[j].size() == 1) {
+                    run.push_back(tokens[j][0]);
+                    ++j;
+                }
+                if (run.size() >= 3 && matches_single_or_stretched(run)) {
+                    return true;
+                }
+                i = j;
+            } else {
+                ++i;
+            }
+        }
+
+        // 4. Check adjacent 2-token pairs (catches "my fu_ck room", "hi nigg-er")
+        for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
+            const std::string pair = tokens[i] + tokens[i + 1];
+            if (pair.size() >= 4 && matches_single_or_stretched(pair)) {
+                return true;
+            }
+        }
+
+        // 5. Check space-stripped compact form against exact/stretched blocked words >= 4 chars
         std::string compact;
         compact.reserve(norm.size());
         for (char c : norm) {
             if (c != ' ') compact.push_back(c);
         }
-        if (compact.size() >= 4 && single_words_.find(compact) != single_words_.end()) {
+        if (compact.size() >= 4 && matches_single_or_stretched(compact)) {
             return true;
         }
         return false;
     }
 
 private:
+    bool matches_single_or_stretched(const std::string& tok) const {
+        if (single_words_.find(tok) != single_words_.end()) {
+            return true;
+        }
+        if (tok.size() >= 4) {
+            const std::string collapsed = collapse_runs(tok);
+            if (collapsed != tok && collapsed.size() >= 4 && collapsed_words_.find(collapsed) != collapsed_words_.end()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::unordered_set<std::string> single_words_;
+    std::unordered_set<std::string> collapsed_words_;
     std::vector<std::string> phrases_;
 };
 
