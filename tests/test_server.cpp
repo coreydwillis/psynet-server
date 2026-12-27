@@ -538,6 +538,15 @@ void test_security_and_connectivity_hardening() {
             if (!c2.receive().empty()) ++delivered;
         }
         CHECK(delivered == 8);
+
+        // The room's share can't all go to one player.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        delivered = 0;
+        for (int i = 0; i < 6; ++i) {
+            host.send("PSY2D" + h1 + "a");
+            if (!c1.receive().empty()) ++delivered;
+        }
+        CHECK(delivered == 4);
     }
 
     // UdpTransport::wait_readable returns false when idle and true once data arrives.

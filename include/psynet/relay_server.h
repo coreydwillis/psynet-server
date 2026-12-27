@@ -55,6 +55,7 @@ struct RelayClientEntry {
     bool joined = false;   // the host accepted that answer
     std::uint64_t opened = 0;
     ByteBudget sent{};
+    ByteBudget host_frames{}; // from the host to this player. Counts frames, not bytes
 };
 
 struct RelayRoom {
@@ -679,7 +680,13 @@ private:
             const auto known = room.host_ids.find(id);
             if (known == room.host_ids.end()) return;
             const auto route = routes.find(known->second);
-            if (route == routes.end() || !take_room_relay_budget(room, p.size())) return;
+            if (route == routes.end()) return;
+            // One player never gets more than one player's share, however many are in the room.
+            if (!route->second.host_frames.take(1, max_relay_per_sec_)) {
+                drop();
+                return;
+            }
+            if (!take_room_relay_budget(room, p.size())) return;
             route->second.answered = true;
             room.proven = true;
             if (p[4] == 'D' && route->second.talking && !route->second.joined && joined_count(room) < kMaxRoutesPerRoom)
