@@ -22,6 +22,19 @@ inline constexpr std::array<KnownGame, 2> kKnownGames = {{
     {"dcote", "Call of Cthulhu: Dark Corners of the Earth", 12, 12, "https://github.com/coreydwillis/DCotE-Launcher"},
 }};
 
+// The public keys that a game's official releases sign their rooms with, as 64 hex digits. The private half is
+// only in that game's release builds. A game can have several: the old one stays until min_protocol_version
+// leaves out every release that has it. CONTRIBUTING.md says how to make one. With a key in it, this looks like
+//     inline constexpr std::array<GameKey, 1> kGameKeys = {{
+//         {"mygame", 1, "<64 hex digits>"},
+//     }};
+struct GameKey {
+    std::string_view game;
+    unsigned number;
+    std::string_view public_key;
+};
+inline constexpr std::array<GameKey, 0> kGameKeys = {};
+
 inline const KnownGame* find_known_game(std::string_view id) {
     for (const auto& game : kKnownGames) {
         if (game.id == id) return &game;

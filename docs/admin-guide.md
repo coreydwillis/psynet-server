@@ -97,6 +97,21 @@ python3 scripts/psynet_admin.py list
 
 You can also edit `admin/banned-ips.txt` and `admin/blocked-names.txt`, one entry per line. The server must be able to read them, so keep them at mode 644. Anything after `#` in the ban list is a note. The ban list takes IPv4 addresses and ranges from `/8` to `/32`, up to 20,000 addresses and 1,000 ranges. The log says how many lines it skipped, and says so if it can't use the file. A ban also closes the rooms and connections that address has open. The blocked names add to a built-in list. Git ignores both files, since they can hold player addresses.
 
+## List Only Official Releases
+
+Anyone can copy a game that's open source, change it, and forget to give it its own ID or server. Its rooms then show up in your list, and nobody there can play in them. For a game with a key in [`games.json`](../games.json), your server can leave those out:
+
+```sh
+PSYNET_OFFICIAL_ONLY=psychonauts
+```
+
+- Rooms from other builds still open, and friends join them by code. They just aren't in the list, and the game tells the host why.
+- Releases from before the game had a key disappear from the list too, until their players update. Before you turn it on, open a public room with the newest release and look for `A psychonauts room is from an official release` in `docker compose logs directory`.
+- The server won't start if the game has no key, because its list would always be empty.
+- To turn it off, empty the setting and run `docker compose up -d --wait`. Rooms are back within a few seconds.
+
+The keys come with the server, so changing `games.json` on yours does nothing. `PSYNET_KEYS=mygame:1:<public key>` adds one: for a game that isn't in the list, or a new key before you update.
+
 ## Settings
 
 Set these in `.env`, then run `docker compose up -d --wait`.
@@ -104,6 +119,8 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 | Setting | Default in Docker | Purpose |
 | :--- | :--- | :--- |
 | `PSYNET_GAMES` | `psychonauts, dcote` | Accepted games, each with an optional room limit |
+| `PSYNET_OFFICIAL_ONLY` | none | Games whose list only shows rooms from [official releases](#list-only-official-releases) |
+| `PSYNET_KEYS` | none | More public keys for that, as `game:number:key` with commas between them |
 | `PSYNET_MAX_ROOMS` | `128` | Rooms for all games together, up to 1024 |
 | `PSYNET_RELAY_ROOM_KBPS` | `2048` | Relayed traffic one room may use, in KiB a second |
 | `PSYNET_RELAY_RATE_LIMIT` | `400` | Relay messages a second from one player's address, and from a host to each player. Up to 100000 |
@@ -117,18 +134,18 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 
 `psynet_server` also reads `PSYNET_PORT`, `PSYNET_HTTP_PORT`, `PSYNET_HTTP_BIND`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_TOTAL_KBPS` has no flag. On/off settings also take `true`, `yes`, `false` and `no`. The server doesn't start with an unknown flag, a number out of range or any other on/off value, and says which.
 
-`--config` reads `port`, `http_port`, `http_bind`, `name` (or `server_name`), `games`, `motd`, `name_<game>`, `motd_<game>`, `max_rooms`, `private_only`, `relay_room_kbps`, `relay_rate_limit`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
+`--config` reads `port`, `http_port`, `http_bind`, `name` (or `server_name`), `games`, `official_only`, `keys`, `motd`, `name_<game>`, `motd_<game>`, `max_rooms`, `private_only`, `relay_room_kbps`, `relay_rate_limit`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
 
 Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
 
-`PSYNET_STATUS_JSON` writes a status file for dashboards every 5 seconds. It includes totals for each game, and the game and version of each public room.
+`PSYNET_STATUS_JSON` writes a status file for dashboards every 5 seconds. It includes totals for each game, and the game and version of each public room, and whether it proved to be an official release.
 
 ## HTTP Status and Prometheus Metrics
 
 Set `--http-port` (or `PSYNET_HTTP_PORT`) to expose a lightweight HTTP/1.1 endpoint, bound to `127.0.0.1` by default (`--http-bind` / `PSYNET_HTTP_BIND` to override):
 
 - `GET /status` (or `/status.json`, `/`) — live status JSON (same schema as `PSYNET_STATUS_JSON`)
-- `GET /metrics` — Prometheus text exposition (`psynet_rooms_public`, `psynet_rooms_total`, `psynet_players_in_rooms`, `psynet_relayed_routes`, `psynet_relayed_packets_total`, `psynet_relayed_bytes_total`, `psynet_drops_total{reason=...}`, ban/blocklist counts)
+- `GET /metrics` — Prometheus text exposition (`psynet_rooms_public`, `psynet_rooms_total`, `psynet_rooms_official`, `psynet_players_in_rooms`, `psynet_relayed_routes`, `psynet_relayed_packets_total`, `psynet_relayed_bytes_total`, `psynet_drops_total{reason=...}`, ban/blocklist counts)
 - `GET /healthz` — returns `200 OK` (`ok`)
 
 Keep `--http-bind` on `127.0.0.1` (or behind a reverse proxy / private network) when exposing metrics. `compose.yaml` leaves the endpoint off and doesn't publish its port. To use it with Docker, add the setting and a port that only this machine can reach, such as `127.0.0.1:9100:9100/tcp`, in `compose.override.yaml`.

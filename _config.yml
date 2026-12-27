@@ -67,6 +67,7 @@ exclude:
   - scripts/
   - src/
   - tests/
+  - third_party/
   - .github/
   - CMakeLists.txt
   - compose.yaml

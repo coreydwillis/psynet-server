@@ -52,6 +52,27 @@ One address can try or register 20 different room codes a minute. More are answe
 
 Every answer starts with `PSYRELAY1|`.
 
+### Official Releases
+
+A game can give its release builds a private key, so that a server can tell them from copies of the game. The public keys are in [`games.json`](../games.json) and built into the server from `game_registry.h`, so a new one comes with a server update, or from the owner's `PSYNET_KEYS`. It's optional: a game without a key never sees these messages.
+
+After `REGISTERED`, the server asks the host of a public room to sign it:
+
+```text
+server  PSYRELAY1|SIGN_ROOM|<code>|<token>|<required>
+client  PSYRELAY1|SIGNATURE|<code>|<key>|<token>|<signature>
+server  PSYRELAY1|SIGNED|<code>     or     PSYRELAY1|BAD_SIGNATURE|<code>
+```
+
+- `required` is `1` when this server lists only official releases of the game, and `0` when it lists every room. A build without a key can use it to tell its host why the room isn't in the list. Everything else about the room works as usual.
+- `key` is the number of the key in `games.json`.
+- `signature` is 128 lowercase hex digits: the Ed25519 signature (RFC 8032) of the text `PSYNET-ROOM-1|<game>|<key>|<code>|<token>`.
+- The token works like the one in `LIST_CHALLENGE`, for 4 to 8 seconds, and proves the host's address too.
+
+A signed room stays signed until it closes. The server asks again with each `REGISTER3` until then. So a host has nothing to remember: it answers each `SIGN_ROOM`, and that also covers a server that restarts, a new key, and a player who takes over the room. Servers before this don't send `SIGN_ROOM`, and list the room as always.
+
+[`room_signature.h`](../include/psynet/room_signature.h) has both sides in C++.
+
 ## List Rooms
 
 ```text

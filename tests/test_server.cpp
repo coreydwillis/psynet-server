@@ -1,6 +1,7 @@
 #include "psynet/http_status.h"
 #include "psynet/relay_server.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -131,7 +132,7 @@ void test_rooms_stay_in_their_game() {
 
     const std::string json = server.build_status_json();
     CHECK(has(json, "\"game\": \"dcote\", \"version\": 7"));
-    CHECK(has(json, "{\"id\": \"dcote\", \"name\": \"Call of Cthulhu: Dark Corners of the Earth\", \"public_rooms\": 1, \"total_rooms\": 2, \"max_rooms\": 128}"));
+    CHECK(has(json, "{\"id\": \"dcote\", \"name\": \"Call of Cthulhu: Dark Corners of the Earth\", \"public_rooms\": 1, \"total_rooms\": 2, \"max_rooms\": 128, \"official_only\": false}"));
     CHECK(!has(json, "INNS-2"));
     CHECK(find_known_game("psychonauts") != nullptr && game_display_name("psychonauts") == "Psychonauts");
     CHECK(find_known_game("dcote") != nullptr && find_known_game("custom_game") == nullptr);
@@ -169,6 +170,183 @@ void test_known_games() {
         const auto rooms = browser.list("PSYRELAY1|LIST3|" + id);
         CHECK(rooms.size() == 1 && rooms.contains("ROOM-" + id)); // its own, and no other game's
     }
+}
+
+SigningKey test_key(std::uint8_t first) { // made up, and only for these tests
+    SigningKey key{};
+    for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::uint8_t>(first + i * 7);
+    return key;
+}
+std::string hex(const PublicKey& key) {
+    std::string out;
+    for (const std::uint8_t b : key) {
+        out.push_back("0123456789abcdef"[b >> 4]);
+        out.push_back("0123456789abcdef"[b & 15]);
+    }
+    return out;
+}
+
+void test_signatures() {
+    // The first test of RFC 8032, 7.1
+    const std::string rfc = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    const auto signer = read_release_key("12:" + rfc);
+    CHECK(signer && signer->number == 12);
+    for (const std::string& bad : {std::string(), rfc, ":" + rfc, "0:" + rfc, "70000:" + rfc, "-1:" + rfc, "1:" + rfc + "0", "1:" + rfc.substr(1), std::string("1:"), std::string("1")}) {
+        CHECK(!read_release_key(bad));
+    }
+    CHECK(hex(public_key_of(signer->key)) == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+
+    const SigningKey key = test_key(1);
+    const PublicKey open = public_key_of(key);
+    const std::string signature = sign_room(key, "dcote", 3, "INNS-1", "12-34");
+    CHECK(signature.size() == 128 && check_room_signature(open, "dcote", 3, "INNS-1", "12-34", signature));
+    CHECK(!check_room_signature(open, "psychonauts", 3, "INNS-1", "12-34", signature));
+    CHECK(!check_room_signature(open, "dcote", 4, "INNS-1", "12-34", signature));
+    CHECK(!check_room_signature(open, "dcote", 3, "INNS-2", "12-34", signature));
+    CHECK(!check_room_signature(open, "dcote", 3, "INNS-1", "12-35", signature));
+    CHECK(!check_room_signature(public_key_of(test_key(2)), "dcote", 3, "INNS-1", "12-34", signature));
+    for (const std::string& bad : {std::string(), signature.substr(1), signature + "0", std::string(128, 'g'), std::string(128, '0')}) {
+        CHECK(!check_room_signature(open, "dcote", 3, "INNS-1", "12-34", bad));
+    }
+    for (const char* bad : {"", "d75a", "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A"}) CHECK(!read_public_key(bad));
+
+    for (const GameKey& k : kGameKeys) {
+        CHECK(find_known_game(k.game) && k.number >= 1 && k.number <= kMaxKeyNumber && read_public_key(k.public_key));
+        CHECK(std::count_if(kGameKeys.begin(), kGameKeys.end(), [&](const GameKey& o) { return o.game == k.game && o.number == k.number; }) == 1);
+    }
+}
+
+void test_key_settings() {
+    RelayServer server;
+    set_games(server, "mygame, dcote");
+    const std::string key = hex(public_key_of(test_key(1)));
+    std::string error;
+    CHECK(server.set_keys("", error) && server.set_official_only("", error));
+    CHECK(!server.set_official_only("mygame", error) && has(error, "no key"));
+    for (const std::string& bad : {std::string("mygame"), std::string("mygame:1"), std::string("mygame:1:abc"), "mygame:0:" + key, "mygame:70000:" + key, "mygame:x:" + key,
+                                   "other:1:" + key, "mygame:1:" + key + ",mygame:1:" + key}) {
+        error.clear();
+        CHECK(!server.set_keys(bad, error) && !error.empty() && !server.has_keys("mygame"));
+    }
+    CHECK(server.set_keys("mygame:1:" + key + ", mygame:2:" + hex(public_key_of(test_key(2))), error));
+    CHECK(server.set_official_only("mygame", error) && server.official_only("mygame") && !server.official_only("dcote"));
+    CHECK(!server.set_official_only("dcote", error) && !server.set_official_only("other", error));
+    CHECK(server.official_only("mygame")); // a mistake leaves the old list alone
+}
+
+// Registers a room and signs it the way a game does. Returns the server's last answer.
+std::string host_signed(Peer& host, const std::string& code, const SigningKey& key, unsigned number, const std::string& game = "mygame") {
+    CHECK(host.ask(register3(code, game)).starts_with(registered(code)));
+    const std::string prefix = "PSYRELAY1|SIGN_ROOM|" + code + "|";
+    const std::string asked = host.receive();
+    CHECK(asked.starts_with(prefix));
+    const std::string token = asked.substr(prefix.size(), asked.rfind('|') - prefix.size());
+    return host.ask("PSYRELAY1|SIGNATURE|" + code + "|" + std::to_string(number) + "|" + token + "|" +
+                    sign_room(key, game, number, code, token));
+}
+
+void test_official_rooms() {
+    const SigningKey old_key = test_key(1), new_key = test_key(2);
+    const std::string keys = "mygame:1:" + hex(public_key_of(old_key)) + ",mygame:2:" + hex(public_key_of(new_key));
+    std::string error;
+    const auto set_up = [&](RelayServer& server, bool required) {
+        set_games(server, "mygame, dcote");
+        server.set_control_rate_limit(1000); // everyone here has the same address
+        server.set_code_guess_limit(1000);
+        CHECK(server.set_keys(keys, error) && server.set_official_only(required ? "mygame" : "", error) && server.start(0));
+    };
+    const std::string list = "PSYRELAY1|LIST3|mygame";
+
+    // Off, as it is unless the owner turns it on: every room is listed, and the ones that signed are counted.
+    {
+        RelayServer server;
+        set_up(server, false);
+        Peer release(server), copy(server), other(server), browser(server);
+        CHECK(host_signed(release, "GOOD-1", old_key, 1) == "PSYRELAY1|SIGNED|GOOD-1");
+        CHECK(copy.ask(register3("COPY-1", "mygame")).starts_with(registered("COPY-1")));
+        CHECK(copy.receive().ends_with("|0")); // asked, but it isn't needed
+        CHECK(browser.list(list).size() == 2 && server.official_room_count() == 1);
+        CHECK(has(server.build_status_json(), "\"official\": true") && has(server.build_status_json(), "\"official_only\": false"));
+        CHECK(has(server.build_prometheus_metrics(), "psynet_rooms_official{game=\"mygame\"} 1\n"));
+        // A game without a key never hears about any of this.
+        CHECK(other.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
+        CHECK(other.receive().empty());
+        CHECK(browser.list("PSYRELAY1|LIST3|dcote").size() == 1);
+    }
+
+    RelayServer server;
+    set_up(server, true);
+    Peer release(server), newer(server), copy(server), hidden(server), other(server), browser(server);
+    CHECK(host_signed(release, "GOOD-1", old_key, 1) == "PSYRELAY1|SIGNED|GOOD-1");
+    CHECK(host_signed(newer, "GOOD-2", new_key, 2) == "PSYRELAY1|SIGNED|GOOD-2"); // both keys work during a change
+    CHECK(other.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")) && other.receive().empty());
+    CHECK(browser.list(list).size() == 2 && browser.list("PSYRELAY1|LIST3|dcote").size() == 1);
+    // It stays official while it's open, and isn't asked again.
+    CHECK(release.ask(register3("GOOD-1", "mygame")).starts_with(registered("GOOD-1")) && release.receive().empty());
+    CHECK(browser.list(list).size() == 2);
+
+    // Without a key: the room opens and can be found by its code, but isn't listed. The host is told on every registration.
+    CHECK(copy.ask(register3("COPY-1", "mygame")).starts_with(registered("COPY-1")));
+    const std::string asked = copy.receive();
+    CHECK(asked.starts_with("PSYRELAY1|SIGN_ROOM|COPY-1|") && asked.ends_with("|1"));
+    CHECK(copy.ask(register3("COPY-1", "mygame")).starts_with(registered("COPY-1")) && has(copy.receive(), "SIGN_ROOM"));
+    CHECK(browser.list(list).size() == 2);
+    const std::string lookup = "PSYRELAY1|LOOKUP3|mygame|COPY-1";
+    const std::string challenge = browser.ask(lookup);
+    CHECK(browser.ask(lookup + "|" + challenge.substr(kChallenge.size())).starts_with("PSYRELAY1|ROOM|COPY-1|mygame|"));
+    // A room that isn't meant for the list has nothing to prove.
+    CHECK(hidden.ask(register3("HIDE-1", "mygame", "7", "0")).starts_with(registered("HIDE-1")) && hidden.receive().empty());
+
+    // Wrong signatures
+    const std::string token = asked.substr(27, asked.rfind('|') - 27);
+    const auto sign = [&](Peer& peer, const std::string& code, unsigned number, const std::string& with, const std::string& signature) {
+        return peer.ask("PSYRELAY1|SIGNATURE|" + code + "|" + std::to_string(number) + "|" + with + "|" + signature);
+    };
+    const std::string refused = "PSYRELAY1|BAD_SIGNATURE|COPY-1";
+    CHECK(sign(copy, "COPY-1", 1, token, sign_room(new_key, "mygame", 1, "COPY-1", token)) == refused); // another key
+    CHECK(sign(copy, "COPY-1", 3, token, sign_room(old_key, "mygame", 3, "COPY-1", token)) == refused); // a number nobody has
+    CHECK(sign(copy, "COPY-1", 1, token, sign_room(old_key, "mygame", 1, "GOOD-1", token)) == refused); // another room's
+    CHECK(sign(copy, "COPY-1", 1, "12-34", sign_room(old_key, "mygame", 1, "COPY-1", "12-34")) == refused); // a token that isn't ours
+    CHECK(sign(copy, "COPY-1", 1, token, std::string(128, '0')) == refused);
+    // Someone else's address can't use the token, or sign another host's room
+    Peer thief(server);
+    CHECK(thief.ask(register3("THIEF-1", "mygame")).starts_with(registered("THIEF-1")) && has(thief.receive(), "SIGN_ROOM"));
+    CHECK(sign(thief, "THIEF-1", 1, token, sign_room(old_key, "mygame", 1, "THIEF-1", token)) == "PSYRELAY1|BAD_SIGNATURE|THIEF-1");
+    CHECK(sign(thief, "COPY-1", 1, token, sign_room(old_key, "mygame", 1, "COPY-1", token)).empty());
+    CHECK(browser.list(list).size() == 2);
+    // The real thing still works after all that
+    CHECK(sign(copy, "COPY-1", 1, token, sign_room(old_key, "mygame", 1, "COPY-1", token)) == "PSYRELAY1|SIGNED|COPY-1");
+    CHECK(browser.list(list).size() == 3);
+
+    // The host leaves and a player with a copy takes over the code: the room goes on, off the list.
+    release.send("PSYRELAY1|UNREGISTER|GOOD-1");
+    CHECK(hidden.ask(register3("GOOD-1", "mygame")).starts_with(registered("GOOD-1")) && has(hidden.receive(), "SIGN_ROOM"));
+    auto rooms = browser.list(list);
+    CHECK(rooms.size() == 2 && !rooms.contains("GOOD-1"));
+    // Then one with a release takes over from there
+    hidden.send("PSYRELAY1|UNREGISTER|GOOD-1");
+    CHECK(host_signed(release, "GOOD-1", old_key, 1) == "PSYRELAY1|SIGNED|GOOD-1" && browser.list(list).contains("GOOD-1"));
+
+    // After a restart the server asks again, and the same host is back in the list
+    const std::uint16_t port = server.local_port();
+    server.stop();
+    CHECK(server.start(port) && browser.list(list).empty());
+    CHECK(host_signed(release, "GOOD-1", old_key, 1) == "PSYRELAY1|SIGNED|GOOD-1" && browser.list(list).size() == 1);
+
+    // The old key is gone: a release that has it still hosts, off the list
+    RelayServer later;
+    set_games(later, "mygame");
+    CHECK(later.set_keys("mygame:2:" + hex(public_key_of(new_key)), error) && later.set_official_only("mygame", error) && later.start(0));
+    Peer old_release(later), looking(later);
+    CHECK(host_signed(old_release, "OLD-1", old_key, 1) == "PSYRELAY1|BAD_SIGNATURE|OLD-1");
+    CHECK(looking.list(list).empty() && later.active_room_count() == 1);
+
+    // A server with only private rooms doesn't ask
+    RelayServer quiet;
+    set_up(quiet, true);
+    quiet.set_private_only(true);
+    Peer invited(quiet);
+    CHECK(invited.ask(register3("GOOD-1", "mygame")).starts_with(registered("GOOD-1")) && invited.receive().empty());
 }
 
 void test_server_for_one_game() {
@@ -880,6 +1058,9 @@ int main() {
     test_games_setting();
     test_rooms_stay_in_their_game();
     test_known_games();
+    test_signatures();
+    test_key_settings();
+    test_official_rooms();
     test_server_for_one_game();
     test_address_limits();
     test_room_limits();

@@ -51,6 +51,26 @@ You don't have to write a test. The server's tests make a room for each game in 
 
 **Merging it doesn't turn the game on anywhere.** Each server's owner picks games with `PSYNET_GAMES`, and the default list stays as it is.
 
+### Give Your Releases a Key
+
+Optional, and useful once others copy your game. Your release builds hold a private key, and a server that has your public key can list only rooms from those builds. Copies still play by room code.
+
+It's there for accidents. A key inside a released app can be dug out by someone who wants it, so don't use it for anything else.
+
+1. Teach your game to answer [`SIGN_ROOM`](docs/protocol.md#official-releases). A build without a key does nothing, except tell its host why the room isn't listed when `required` is `1`.
+2. Make the pair. It needs Python, and [GitHub's `gh`](https://cli.github.com) if you have it:
+
+   ```sh
+   python scripts/make_game_key.py yourgame --repo you/yourgame
+   ```
+
+   The private key goes into the secret `PSYNET_RELEASE_KEY` of your repository, as `<number>:<64 hex digits>`, and is never shown. The public key is printed.
+3. Let only your release workflow use the secret, in the one step that puts it into the build. Pull requests from forks don't get secrets, and nothing should print it or keep it in a cache.
+4. Add the public key to `games.json` and `include/psynet/game_registry.h`, in a pull request here.
+5. Publish a release with the key. Server owners can [turn the check on](docs/admin-guide.md#list-only-official-releases) once most players have it.
+
+**To replace a key,** make one with `--number 2` and add it beside the first. Take the old one out only when `min_protocol_version` leaves out every release that has it. If a key is being misused and can't wait, take it out sooner: older releases then still play by code, off the list.
+
 ## Run Your Own Server
 
 You need a Linux machine with a public IPv4 address, Docker, Git and Python 3, and UDP 27779 and 3478 open. The [README](README.md#set-up-a-server) has the details.

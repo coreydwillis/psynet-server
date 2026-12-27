@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(psynet_server VERSION 2.6.0 LANGUAGES CXX)
+project(psynet_server VERSION 2.6.0 LANGUAGES C CXX)
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(PSYNET_TOP_LEVEL ON)
@@ -8,10 +8,21 @@ else()
 endif()
 option(PSYNET_BUILD_TESTS "Build the server tests" ${PSYNET_TOP_LEVEL})
 
+# Games can link psynet::signature to sign their rooms. See include/psynet/room_signature.h.
+add_library(psynet_monocypher STATIC third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+add_library(psynet_signature STATIC src/room_signature.cpp)
+add_library(psynet::signature ALIAS psynet_signature)
+set_target_properties(psynet_monocypher psynet_signature PROPERTIES
+    POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+target_include_directories(psynet_signature PUBLIC include)
+target_compile_features(psynet_signature PUBLIC cxx_std_20)
+target_link_libraries(psynet_signature PRIVATE psynet_monocypher)
+
 # Games can link psynet::relay to run the server inside their own tests or tools.
 add_library(psynet_relay STATIC src/udp_transport.cpp src/http_status.cpp)
 add_library(psynet::relay ALIAS psynet_relay)
 target_include_directories(psynet_relay PUBLIC include)
+target_link_libraries(psynet_relay PUBLIC psynet_signature)
 target_compile_features(psynet_relay PUBLIC cxx_std_20)
 if (WIN32)
     target_link_libraries(psynet_relay PUBLIC ws2_32)
