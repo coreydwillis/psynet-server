@@ -119,3 +119,23 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
 
 `PSYNET_STATUS_JSON` writes a status file for dashboards every 5 seconds. It includes totals for each game, and the game and version of each public room.
+
+## Connection Tracking on Busy Servers
+
+Linux tracks every UDP source address and port that passes through Docker's published ports in the kernel `nf_conntrack` table. Under a spoofed-source UDP flood or heavy traffic, a full table causes the host to drop new packets for every service on the machine before `psynet_server` ever sees them.
+
+Check current usage and the configured limit:
+
+```sh
+cat /proc/sys/net/netfilter/nf_conntrack_count
+cat /proc/sys/net/netfilter/nf_conntrack_max
+```
+
+To raise the limit persistently (for example to 262,144 entries, which uses roughly 80 MiB of kernel RAM at full capacity):
+
+```sh
+printf 'net.netfilter.nf_conntrack_max = 262144\n' | sudo tee /etc/sysctl.d/99-psynet-conntrack.conf
+sudo sysctl --system
+```
+
+On very busy hosts, you can also shorten UDP conntrack timeouts (`net.netfilter.nf_conntrack_udp_timeout`) or run the server outside Docker NAT (`network_mode: host` or the systemd unit in `deploy/psynet.service`) with `iptables`/`nftables` `NOTRACK` rules for UDP ports `27779` and `3478` so spoofed UDP packets do not allocate conntrack state at all.
