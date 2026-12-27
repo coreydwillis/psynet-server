@@ -45,7 +45,7 @@ Version 2.0.0 doesn't have this command. To get it, run `git pull` and `docker c
 
 ## Move From psycoopdx's `deploy` Folder
 
-Servers set up before this repository existed run from a psycoopdx checkout. Players keep using the same address and room codes. Online play stops for a minute or so while you switch.
+Servers set up before this repository existed run from a checkout of psycoopdx, the old name of [Brain Tumbler](https://github.com/coreydwillis/brain-tumbler). Players keep using the same address and room codes. Online play stops for a minute or so while you switch.
 
 1. Download the new server and build it while the old one is still running:
 
@@ -99,7 +99,7 @@ You can also edit `admin/banned-ips.txt` and `admin/blocked-names.txt`, one entr
 
 Set these in `.env`, then run `docker compose up -d --wait`.
 
-| Setting | Default | Purpose |
+| Setting | Default in Docker | Purpose |
 | :--- | :--- | :--- |
 | `PSYNET_GAMES` | `psychonauts, dcote` | Accepted games, each with an optional room limit |
 | `PSYNET_MAX_ROOMS` | `128` | Rooms for all games together, up to 1024 |
@@ -108,6 +108,6 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 | `PSYNET_PRIVATE_ONLY` | `0` | `1` hides every room from the lists |
 | `PSYNET_ADMIN_DIR` | `./admin` | Folder with the ban and name lists |
 
-`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for the same settings as flags.
+`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_ROOM_KBPS` has no flag, and `--config` reads the settings from a file. Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
 
 `PSYNET_STATUS_JSON` writes a status file for dashboards every 5 seconds. It includes totals for each game, and the game and version of each public room.
