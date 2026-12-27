@@ -188,11 +188,13 @@ std::string hex(const PublicKey& key) {
 
 void test_signatures() {
     // The first test of RFC 8032, 7.1
-    SigningKey rfc{};
-    const auto seed = read_public_key("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"); // the same form
-    CHECK(seed);
-    std::copy(seed->begin(), seed->end(), rfc.begin());
-    CHECK(hex(public_key_of(rfc)) == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    const std::string rfc = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    const auto signer = read_release_key("12:" + rfc);
+    CHECK(signer && signer->number == 12);
+    for (const std::string& bad : {std::string(), rfc, ":" + rfc, "0:" + rfc, "70000:" + rfc, "-1:" + rfc, "1:" + rfc + "0", "1:" + rfc.substr(1), std::string("1:"), std::string("1")}) {
+        CHECK(!read_release_key(bad));
+    }
+    CHECK(hex(public_key_of(signer->key)) == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
 
     const SigningKey key = test_key(1);
     const PublicKey open = public_key_of(key);

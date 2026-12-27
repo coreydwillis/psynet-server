@@ -3,7 +3,9 @@
 #include "../third_party/monocypher/monocypher-ed25519.h"
 #include "../third_party/monocypher/monocypher.h"
 
+#include <charconv>
 #include <cstddef>
+#include <system_error>
 
 namespace psynet {
 namespace {
@@ -37,6 +39,18 @@ struct KeyPair {
 } // namespace
 
 std::optional<PublicKey> read_public_key(std::string_view hex) { return read_hex<32>(hex); }
+
+std::optional<ReleaseSigner> read_release_key(std::string_view text) {
+    ReleaseSigner out;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), out.number);
+    if (error != std::errc{} || end == text.data() + text.size() || *end != ':' || out.number < 1 || out.number > kMaxKeyNumber) {
+        return std::nullopt;
+    }
+    const auto key = read_hex<32>(text.substr(static_cast<std::size_t>(end - text.data()) + 1));
+    if (!key) return std::nullopt;
+    out.key = *key;
+    return out;
+}
 
 PublicKey public_key_of(const SigningKey& key) { return KeyPair(key).open; }
 

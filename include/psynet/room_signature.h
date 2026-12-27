@@ -20,6 +20,12 @@ using PublicKey = std::array<std::uint8_t, 32>;
 inline constexpr unsigned kMaxKeyNumber = 65535;
 
 std::optional<PublicKey> read_public_key(std::string_view hex); // 64 lowercase hex digits
+// PSYNET_RELEASE_KEY as scripts/make_game_key.py writes it: the key's number, a colon and 64 hex digits
+struct ReleaseSigner {
+    unsigned number = 0;
+    SigningKey key{};
+};
+std::optional<ReleaseSigner> read_release_key(std::string_view text);
 PublicKey public_key_of(const SigningKey& key);
 
 // What is signed. The token is the server's, works for one address and a few seconds, so a signature
