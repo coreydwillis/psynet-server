@@ -1,6 +1,7 @@
 #include "psynet/relay_server.h"
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -113,8 +114,13 @@ int main(int argc, char** argv) {
     }
     std::size_t relay_total_kbps = 0;
     if (const char* v = setting("RELAY_TOTAL_KBPS")) {
-        const int parsed = std::atoi(v);
-        if (parsed >= 4 && parsed <= 16777216) relay_total_kbps = static_cast<std::size_t>(parsed);
+        const std::string text = v;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), relay_total_kbps);
+        if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || relay_total_kbps < 4 ||
+            relay_total_kbps > 16777216) {
+            std::cerr << "[psynet] Invalid PSYNET_RELAY_TOTAL_KBPS: '" << text << "' (expected 4 to 16777216)\n";
+            return 1;
+        }
     }
     if (const char* v = setting("MAX_ROOMS")) {
         const int parsed = std::atoi(v);
