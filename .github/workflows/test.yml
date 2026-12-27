@@ -27,6 +27,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify games.json matches game_registry.h
+        run: |
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+
+          reg = json.loads(Path("games.json").read_text(encoding="utf-8"))
+          hdr = Path("include/psynet/game_registry.h").read_text(encoding="utf-8")
+          entries = re.findall(r'\{"([^"]+)",\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*"([^"]+)"\}', hdr)
+          expected = [
+              (g["id"], g["name"], str(g["min_protocol_version"]), str(g["current_protocol_version"]), g["project_url"])
+              for g in reg["games"]
+          ]
+          assert entries == expected, f"games.json != game_registry.h:\n{expected}\nvs\n{entries}"
+          print(f"Verified {len(entries)} game registry entries match.")
+          PY
       - run: shellcheck --severity=warning psynet tests/test_update.sh
       - run: tests/test_update.sh
       - run: tests/test_update.sh --real
