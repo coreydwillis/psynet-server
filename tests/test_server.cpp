@@ -1,3 +1,4 @@
+#include "psynet/http_status.h"
 #include "psynet/relay_server.h"
 
 #include <cstdio>
@@ -741,6 +742,97 @@ void test_lookup3_and_per_game_branding() {
     CHECK(lookup(client, "psychonauts", "CAMP-1") == camp);
 }
 
+void test_http_status_and_metrics() {
+    RelayServer server;
+    set_games(server, "psychonauts, dcote:1");
+    server.set_server_label("Metrics Relay");
+    CHECK(server.start(0));
+
+    Peer host(server), client(server), extra(server);
+    CHECK(host.ask(register3("MET-1", "dcote", "7")).starts_with(registered("MET-1")));
+    CHECK(extra.ask(register3("MET-2", "dcote", "7")) == "PSYRELAY1|FULL"); // triggers full_table_drops_
+    const std::string route = std::string("\x05") + "MET-1" + std::string(16, 'm');
+    client.send("PSY2Q" + route);
+    CHECK(host.receive().starts_with(std::string("PSY2Q\x05") + "MET-1"));
+
+    const std::string prom = server.build_prometheus_metrics();
+    CHECK(has(prom, "psynet_up 1\n"));
+    CHECK(has(prom, "psynet_rooms_public{game=\"dcote\"} 1\n"));
+    CHECK(has(prom, "psynet_rooms_total{game=\"dcote\"} 1\n"));
+    CHECK(has(prom, "psynet_rooms_limit{game=\"dcote\"} 1\n"));
+    CHECK(has(prom, "psynet_players_in_rooms{game=\"dcote\"} 1\n"));
+    CHECK(has(prom, "psynet_relayed_routes{game=\"dcote\"} 1\n"));
+    CHECK(has(prom, "psynet_relayed_packets_total 1\n"));
+    CHECK(server.relayed_byte_count() > 0);
+    CHECK(has(prom, "psynet_relayed_bytes_total " + std::to_string(server.relayed_byte_count()) + "\n"));
+    CHECK(has(prom, "psynet_drops_total{reason=\"full_table\"} 1\n"));
+    CHECK(has(prom, "psynet_drops_total{reason=\"room_budget\"} 0\n"));
+
+    HttpStatusServer http;
+    CHECK(!http.start("not-an-ip", 0, nullptr, nullptr));
+    CHECK(http.start(
+        "127.0.0.1", 0,
+        [&server]() { return server.build_status_json(); },
+        [&server]() { return server.build_prometheus_metrics(); }));
+    CHECK(http.is_running() && http.local_port() != 0);
+
+#ifndef _WIN32
+    const auto http_request = [&](const std::string& raw_req) {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(fd >= 0);
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(http.local_port());
+        CHECK(::inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) == 1);
+        CHECK(::connect(fd, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) == 0);
+        CHECK(::send(fd, raw_req.data(), raw_req.size(), 0) == static_cast<ssize_t>(raw_req.size()));
+
+        timeval tv{};
+        tv.tv_sec = 0;
+        tv.tv_usec = 50000;
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+        std::string resp;
+        char buf[1024];
+        for (int i = 0; i < 40; ++i) {
+            http.poll_once();
+            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n > 0) {
+                resp.append(buf, static_cast<std::size_t>(n));
+            } else if (n == 0) {
+                break;
+            }
+        }
+        ::close(fd);
+        return resp;
+    };
+
+    const std::string status_resp = http_request("GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(status_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    CHECK(has(status_resp, "application/json"));
+    CHECK(has(status_resp, "\"server_name\": \"Metrics Relay\""));
+    CHECK(has(status_resp, "\"code\": \"MET-1\""));
+
+    const std::string metrics_resp = http_request("GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(metrics_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    CHECK(has(metrics_resp, "text/plain; version=0.0.4"));
+    CHECK(has(metrics_resp, "psynet_rooms_public{game=\"dcote\"} 1\n"));
+
+    const std::string health_resp = http_request("GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(health_resp.starts_with("HTTP/1.1 200 OK\r\n") && health_resp.ends_with("\r\n\r\nok\n"));
+
+    const std::string head_resp = http_request("HEAD /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(head_resp.starts_with("HTTP/1.1 200 OK\r\n") && head_resp.ends_with("\r\n\r\n"));
+
+    const std::string missing_resp = http_request("GET /nope HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(missing_resp.starts_with("HTTP/1.1 404 Not Found\r\n"));
+
+    const std::string post_resp = http_request("POST /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
+#endif
+    http.stop();
+}
+
 } // namespace
 
 int main() {
@@ -761,5 +853,6 @@ int main() {
     test_security_and_connectivity_hardening();
     test_content_filter_hardening();
     test_lookup3_and_per_game_branding();
+    test_http_status_and_metrics();
     std::cout << "All server tests passed\n";
 }

@@ -1,3 +1,4 @@
+#include "psynet/http_status.h"
 #include "psynet/relay_server.h"
 
 #include <atomic>
@@ -72,6 +73,8 @@ int main(int argc, char** argv) {
     std::string config_path;
     bool run_health_check = false;
     std::string health_check_target;
+    std::uint16_t http_port = 0;
+    std::string http_bind = "127.0.0.1";
     std::size_t max_rooms = psynet::RelayServer::kMaxRooms;
     std::size_t relay_room_kbps = 0;
     std::size_t relay_rate_limit = 0;
@@ -143,6 +146,13 @@ int main(int argc, char** argv) {
                     std::cerr << "[psynet] Invalid relay_rate_limit in config: '" << v << "' (expected 1..100000)\n";
                     return 1;
                 }
+            } else if (k == "http_port") {
+                if (!parse_uint_range<std::uint16_t>(v, 0, 65535, http_port)) {
+                    std::cerr << "[psynet] Invalid http_port in config: '" << v << "' (expected 0..65535)\n";
+                    return 1;
+                }
+            } else if (k == "http_bind") {
+                http_bind = v;
             } else if (k.rfind("name_", 0) == 0 && k.size() > 5) {
                 game_names[k.substr(5)] = v;
             } else if (k.rfind("motd_", 0) == 0 && k.size() > 5) {
@@ -158,6 +168,13 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    if (const char* v = setting("HTTP_PORT")) {
+        if (!parse_uint_range<std::uint16_t>(v, 0, 65535, http_port)) {
+            std::cerr << "[psynet] Invalid PSYNET_HTTP_PORT: '" << v << "' (expected 0..65535)\n";
+            return 1;
+        }
+    }
+    if (const char* v = setting("HTTP_BIND")) http_bind = v;
     if (const char* v = setting("PRIVATE_ONLY")) {
         if (!parse_bool_flag(v, private_only)) {
             std::cerr << "[psynet] Invalid PSYNET_PRIVATE_ONLY: '" << v << "' (expected 0 or 1)\n";
@@ -257,6 +274,16 @@ int main(int argc, char** argv) {
             const char* v = need_value();
             if (!v) return 1;
             banlist_path = v;
+        } else if (arg == "--http-port") {
+            const char* v = need_value();
+            if (!v || !parse_uint_range<std::uint16_t>(v, 0, 65535, http_port)) {
+                if (v) std::cerr << "[psynet] Invalid --http-port: '" << v << "' (expected 0..65535)\n";
+                return 1;
+            }
+        } else if (arg == "--http-bind") {
+            const char* v = need_value();
+            if (!v) return 1;
+            http_bind = v;
         } else if (arg == "--health-check") {
             run_health_check = true;
             if (i + 1 < argc && argv[i + 1][0] != '\0' && argv[i + 1][0] != '-') {
@@ -267,6 +294,7 @@ int main(int argc, char** argv) {
                       << "Usage: psynet_server [port] [--port 27779] [--name \"My Server\"]\n"
                       << "                     [--games \"psychonauts, dcote:32\"] (default: psychonauts)\n"
                       << "                     [--motd \"Welcome!\"] [--status-json /tmp/psynet-status.json]\n"
+                      << "                     [--http-port 9100] [--http-bind 127.0.0.1]\n"
                       << "                     [--max-rooms 256] [--relay-room-kbps 2048]\n"
                       << "                     [--relay-rate-limit 400] [--private-only]\n"
                       << "                     [--blocklist /path/wordlist.txt]\n"
@@ -334,6 +362,9 @@ int main(int argc, char** argv) {
 
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
+#ifdef SIGPIPE
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 
     std::unique_ptr<psynet::RelayServer> server_ptr;
     try {
@@ -422,12 +453,26 @@ int main(int argc, char** argv) {
             std::cerr << "[psynet] Warning: failed to write JSON status snapshot to " << status_json_path << "\n";
         }
     }
+    psynet::HttpStatusServer http_server;
+    if (http_port != 0) {
+        if (!http_server.start(
+                http_bind, http_port,
+                [&server]() { return server.build_status_json(); },
+                [&server]() { return server.build_prometheus_metrics(); })) {
+            std::cerr << "[psynet] Failed to bind HTTP status/metrics endpoint on " << http_bind << ":" << http_port << "\n";
+            server.stop();
+            return 1;
+        }
+        std::cout << "[psynet] HTTP status/metrics listening on http://" << http_server.bind_address() << ":"
+                  << http_server.local_port() << " (/status, /metrics, /healthz)\n";
+    }
     std::cout.flush();
 
     std::size_t last_rooms = 0;
     auto last_json_write = std::chrono::steady_clock::now();
     while (g_keep_running.load()) {
         const std::size_t handled = server.poll_once();
+        const bool http_active = http_server.poll_once();
         const std::size_t rooms = server.active_room_count();
         const auto now = std::chrono::steady_clock::now();
         const bool rooms_changed = (rooms != last_rooms);
@@ -446,10 +491,11 @@ int main(int argc, char** argv) {
             }
             last_json_write = now;
         }
-        // Keep draining while datagrams are waiting; otherwise block in poll() until a packet arrives or timers tick.
-        if (handled == 0) server.wait_readable(100);
+        // Keep draining while datagrams or HTTP traffic are waiting; otherwise block in poll().
+        if (handled == 0 && !http_active) server.wait_readable(http_server.is_running() ? 25 : 100);
     }
 
+    http_server.stop();
     server.stop();
     if (!status_json_path.empty()) {
         server.write_status_json_file(status_json_path);

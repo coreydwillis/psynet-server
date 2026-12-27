@@ -128,9 +128,12 @@ public:
     bool start(std::uint16_t port = kDefaultPort) {
         started_at_ = std::chrono::steady_clock::now();
         relayed_packets_ = 0;
+        relayed_bytes_ = 0;
         rate_limited_drops_ = 0;
         relay_rate_limited_drops_ = 0;
+        room_budget_drops_ = 0;
         oversized_drops_ = 0;
+        full_table_drops_ = 0;
         control_counts_.clear();
         relay_counts_.clear();
         reply_counts_.clear();
@@ -157,9 +160,12 @@ public:
     std::size_t active_room_count() const { return rooms_.size(); }
     std::size_t menu_player_count() const { return menu_.size(); }
     std::uint64_t relayed_packet_count() const { return relayed_packets_; }
+    std::uint64_t relayed_byte_count() const { return relayed_bytes_; }
     std::uint64_t rate_limited_drop_count() const { return rate_limited_drops_; }
     std::uint64_t relay_rate_limited_drop_count() const { return relay_rate_limited_drops_; }
+    std::uint64_t room_budget_drop_count() const { return room_budget_drops_; }
     std::uint64_t oversized_drop_count() const { return oversized_drops_; }
+    std::uint64_t full_table_drop_count() const { return full_table_drops_; }
     std::uint64_t send_failure_count() const { return send_failures_; }
 
     void set_room_ttl_seconds(float ttl_sec) { room_ttl_sec_ = ttl_sec; }
@@ -344,7 +350,9 @@ public:
             << "  \"max_rooms\": " << max_rooms_ << ",\n"
             << "  \"total_players\": " << total_players << ",\n"
             << "  \"relayed_packets\": " << relayed_packets_ << ",\n"
+            << "  \"relayed_bytes\": " << relayed_bytes_ << ",\n"
             << "  \"rate_limited_drops\": " << (rate_limited_drops_ + relay_rate_limited_drops_) << ",\n"
+            << "  \"room_budget_drops\": " << room_budget_drops_ << ",\n"
             << "  \"banned_ips\": " << banned_ip_count() << ",\n"
             << "  \"games\": [";
         for (std::size_t i = 0; i < games_.size(); ++i) {
@@ -374,6 +382,75 @@ public:
         }
         if (!first) oss << "\n  ";
         oss << "]\n}\n";
+        return oss.str();
+    }
+
+    std::string build_prometheus_metrics() const {
+        const auto uptime = std::max<long long>(
+            0, static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
+                                          std::chrono::steady_clock::now() - started_at_)
+                                          .count()));
+        std::ostringstream oss;
+        oss << "# HELP psynet_up Whether the PsyNet directory and relay server is running.\n"
+            << "# TYPE psynet_up gauge\n"
+            << "psynet_up 1\n"
+            << "# HELP psynet_uptime_seconds Server uptime in seconds.\n"
+            << "# TYPE psynet_uptime_seconds gauge\n"
+            << "psynet_uptime_seconds " << uptime << "\n"
+            << "# HELP psynet_rooms_public Current number of public rooms per game.\n"
+            << "# TYPE psynet_rooms_public gauge\n"
+            << "# HELP psynet_rooms_total Current number of total rooms (public and unlisted) per game.\n"
+            << "# TYPE psynet_rooms_total gauge\n"
+            << "# HELP psynet_rooms_limit Configured room limit per game.\n"
+            << "# TYPE psynet_rooms_limit gauge\n"
+            << "# HELP psynet_players_in_rooms Reported players in active rooms per game.\n"
+            << "# TYPE psynet_players_in_rooms gauge\n"
+            << "# HELP psynet_relayed_routes Active client relay routes per game.\n"
+            << "# TYPE psynet_relayed_routes gauge\n";
+        for (const auto& rule : games_) {
+            std::size_t listed = 0;
+            std::size_t total = 0;
+            std::size_t players = 0;
+            std::size_t routes = 0;
+            for (const auto& [_, room] : rooms_) {
+                if (room.game != rule.id) continue;
+                ++total;
+                if (room.is_public) ++listed;
+                players += room.player_count;
+                routes += room.routes.size();
+            }
+            oss << "psynet_rooms_public{game=\"" << rule.id << "\"} " << listed << "\n"
+                << "psynet_rooms_total{game=\"" << rule.id << "\"} " << total << "\n"
+                << "psynet_rooms_limit{game=\"" << rule.id << "\"} " << room_limit(rule.id) << "\n"
+                << "psynet_players_in_rooms{game=\"" << rule.id << "\"} " << players << "\n"
+                << "psynet_relayed_routes{game=\"" << rule.id << "\"} " << routes << "\n";
+        }
+        oss << "# HELP psynet_menu_players Current number of players in the menu presence table.\n"
+            << "# TYPE psynet_menu_players gauge\n"
+            << "psynet_menu_players " << menu_.size() << "\n"
+            << "# HELP psynet_relayed_packets_total Total relay frames forwarded.\n"
+            << "# TYPE psynet_relayed_packets_total counter\n"
+            << "psynet_relayed_packets_total " << relayed_packets_ << "\n"
+            << "# HELP psynet_relayed_bytes_total Total relay frame bytes forwarded.\n"
+            << "# TYPE psynet_relayed_bytes_total counter\n"
+            << "psynet_relayed_bytes_total " << relayed_bytes_ << "\n"
+            << "# HELP psynet_drops_total Total dropped packets or rejected requests by reason.\n"
+            << "# TYPE psynet_drops_total counter\n"
+            << "psynet_drops_total{reason=\"control_rate_limit\"} " << rate_limited_drops_ << "\n"
+            << "psynet_drops_total{reason=\"relay_rate_limit\"} " << relay_rate_limited_drops_ << "\n"
+            << "psynet_drops_total{reason=\"room_budget\"} " << room_budget_drops_ << "\n"
+            << "psynet_drops_total{reason=\"oversized\"} " << oversized_drops_ << "\n"
+            << "psynet_drops_total{reason=\"full_table\"} " << full_table_drops_ << "\n"
+            << "psynet_drops_total{reason=\"send_failure\"} " << send_failures_ << "\n"
+            << "# HELP psynet_banned_ips Number of individual banned IPv4 addresses.\n"
+            << "# TYPE psynet_banned_ips gauge\n"
+            << "psynet_banned_ips " << banned_ips_.size() << "\n"
+            << "# HELP psynet_banned_ranges Number of banned IPv4 CIDR ranges.\n"
+            << "# TYPE psynet_banned_ranges gauge\n"
+            << "psynet_banned_ranges " << banned_ranges_.size() << "\n"
+            << "# HELP psynet_blocklist_entries Number of active content-filter entries.\n"
+            << "# TYPE psynet_blocklist_entries gauge\n"
+            << "psynet_blocklist_entries " << content_filter_.size() << "\n";
         return oss.str();
     }
 
@@ -748,6 +825,7 @@ private:
                 }
                 const std::size_t joined = joined_count(room);
                 if (from_ip >= kMaxRoutesPerIpPerRoom || joined >= kMaxRoutesPerRoom) {
+                    ++full_table_drops_;
                     send_text(transport_, d.from, "PSYRELAY1|ROOM_BUSY|" + code);
                     return;
                 }
@@ -777,6 +855,7 @@ private:
         }
         if (sent) {
             ++relayed_packets_;
+            relayed_bytes_ += p.size();
         } else {
             ++send_failures_;
         }
@@ -884,6 +963,7 @@ private:
                     return;
                 }
                 if (!make_place(game, proven)) {
+                    ++full_table_drops_;
                     send_text(transport_, dgram.from, "PSYRELAY1|FULL");
                     return;
                 }
@@ -1086,7 +1166,10 @@ private:
             const auto from_ip = std::count_if(menu_.begin(), menu_.end(), [&](const auto& entry) {
                 return entry.first.compare(0, from.ip.size() + 1, from.ip + ":") == 0;
             });
-            if (menu_.size() >= kMaxMenuPlayers || static_cast<std::size_t>(from_ip) >= kMaxMenuPlayersPerIp) return;
+            if (menu_.size() >= kMaxMenuPlayers || static_cast<std::size_t>(from_ip) >= kMaxMenuPlayersPerIp) {
+                ++full_table_drops_;
+                return;
+            }
             std::string generated_id;
             try {
                 generated_id = std::to_string(random_());
@@ -1145,7 +1228,7 @@ private:
     }
 
     bool drop() {
-        ++relay_rate_limited_drops_;
+        ++room_budget_drops_;
         return false;
     }
 
@@ -1376,9 +1459,12 @@ private:
     ByteBudget joins_total_;
     std::chrono::steady_clock::time_point started_at_{std::chrono::steady_clock::now()};
     std::uint64_t relayed_packets_ = 0;
+    std::uint64_t relayed_bytes_ = 0;
     std::uint64_t rate_limited_drops_ = 0;
     std::uint64_t relay_rate_limited_drops_ = 0;
+    std::uint64_t room_budget_drops_ = 0;
     std::uint64_t oversized_drops_ = 0;
+    std::uint64_t full_table_drops_ = 0;
     std::uint64_t send_failures_ = 0;
 };
 
