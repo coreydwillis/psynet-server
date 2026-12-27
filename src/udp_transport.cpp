@@ -175,7 +175,10 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
         return false;
     }
 
-    for (int attempts = 0; attempts < 8; ++attempts) {
+    constexpr int kMaxEmptyPerPoll = 256;
+    int empty_skipped = 0;
+    int error_retries = 0;
+    while (error_retries < 8) {
         sockaddr_in src{};
 #ifdef _WIN32
         int src_len = sizeof(src);
@@ -186,10 +189,12 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
                            reinterpret_cast<sockaddr*>(&src),
                            &src_len);
         if (n == 0) {
+            if (++empty_skipped > kMaxEmptyPerPoll) return false;
             continue;
         }
         if (n < 0) {
             if (::WSAGetLastError() == WSAEMSGSIZE) {
+                ++error_retries;
                 continue;
             }
             return false;
@@ -203,10 +208,12 @@ bool UdpTransport::poll_receive(ReceivedDatagram& out) {
                                reinterpret_cast<sockaddr*>(&src),
                                &src_len);
         if (n == 0) {
+            if (++empty_skipped > kMaxEmptyPerPoll) return false;
             continue;
         }
         if (n < 0) {
             if (errno == EINTR) {
+                ++error_retries;
                 continue;
             }
             return false;
