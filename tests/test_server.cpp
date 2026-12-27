@@ -604,6 +604,66 @@ void test_security_and_connectivity_hardening() {
     }
 }
 
+void test_content_filter_hardening() {
+    ContentWordFilter filter;
+    filter.load_extra_text("custombad");
+
+    // Precomposed Latin diacritics and Cyrillic/Greek homoglyphs
+    CHECK(filter.contains_blocked("f\xC3\xBC""ck"));              // fück
+    CHECK(filter.contains_blocked("sh\xC3\xAFt"));               // shït
+    CHECK(filter.contains_blocked("p\xD0\xBErn"));               // Cyrillic о (U+043E)
+    CHECK(filter.contains_blocked("st\xD0\xB5""am supp\xD0\xBErt")); // Cyrillic е, о
+    CHECK(filter.contains_blocked("sh\xD1\x96t"));               // Cyrillic і (U+0456)
+    CHECK(filter.contains_blocked("f\xCE\xB1gg\xCE\xBFt"));      // Greek α, ο
+
+    // Spaced/punctuated and 2-piece split obfuscation inside multi-word names
+    CHECK(filter.contains_blocked("my f.u.c.k room"));
+    CHECK(filter.contains_blocked("hi s-h-i-t lobby"));
+    CHECK(filter.contains_blocked("my fu_ck room"));
+    CHECK(filter.contains_blocked("my custom-bad lobby"));
+
+    // Stretched repeated letters
+    CHECK(filter.contains_blocked("fuuuuck"));
+    CHECK(filter.contains_blocked("shiiit"));
+    CHECK(filter.contains_blocked("my cuuustombaaad room"));
+    CHECK(filter.contains_blocked("f.u.u.u.c.k"));
+
+    // Context-aware ! -> i leetspeak without breaking trailing !
+    CHECK(filter.contains_blocked("sh!t"));
+    CHECK(filter.contains_blocked("b!tch"));
+    CHECK(filter.contains_blocked("shit!"));
+
+    // Non-false-positives
+    CHECK(!filter.contains_blocked("class"));
+    CHECK(!filter.contains_blocked("Scunthorpe"));
+    CHECK(!filter.contains_blocked("bass"));
+    CHECK(!filter.contains_blocked("Niger"));
+    CHECK(!filter.contains_blocked("hello!"));
+    CHECK(!filter.contains_blocked("Psychonauts Coop Lobby"));
+
+    // Updating the blocklist immediately evicts matching active rooms and hides matching active menu players.
+    RelayServer server;
+    server.set_control_rate_limit(100000);
+    CHECK(server.start(0));
+    Peer host(server), watcher(server);
+    CHECK(host.ask("PSYRELAY1|REGISTER3|LIVE1|1|8|coop|CAMA|FreshTroll|1|0|Normal Room|psychonauts|7")
+              .starts_with(registered("LIVE1")));
+    const std::string m1 = "PSYRELAY1|MENU|psychonauts|7|FreshTroll|raz,1,2,3";
+    const std::string ch1 = host.ask(m1);
+    CHECK(ch1.starts_with(kChallenge));
+    CHECK(host.ask(m1 + "|" + ch1.substr(kChallenge.size())) == "PSYRELAY1|MENU");
+    const std::string m2 = "PSYRELAY1|MENU|psychonauts|7|Watcher|";
+    const std::string ch2 = watcher.ask(m2);
+    CHECK(ch2.starts_with(kChallenge));
+    CHECK(has(watcher.ask(m2 + "|" + ch2.substr(kChallenge.size())), "FreshTroll"));
+    CHECK(server.active_room_count() == 1);
+
+    server.load_blocklist_text("freshtroll");
+    CHECK(server.active_room_count() == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(110));
+    CHECK(watcher.ask(m2) == "PSYRELAY1|MENU");
+}
+
 } // namespace
 
 int main() {
@@ -622,5 +682,6 @@ int main() {
     test_host_ping();
     test_menu_players();
     test_security_and_connectivity_hardening();
+    test_content_filter_hardening();
     std::cout << "All server tests passed\n";
 }

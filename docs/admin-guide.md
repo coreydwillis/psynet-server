@@ -91,6 +91,7 @@ python3 scripts/psynet_admin.py ban-ip 203.0.113.42 "room spam"
 python3 scripts/psynet_admin.py ban-ip 203.0.113.0/24 "same person, new address"
 python3 scripts/psynet_admin.py unban-ip 203.0.113.42
 python3 scripts/psynet_admin.py block-name badword
+python3 scripts/psynet_admin.py unblock-name badword
 python3 scripts/psynet_admin.py list
 ```
 

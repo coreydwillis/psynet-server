@@ -145,8 +145,9 @@ def cmd_unban_ip(admin_dir: Path, ip_raw: str) -> int:
 
 def cmd_block_name(admin_dir: Path, word_parts: list[str]) -> int:
     word = " ".join(word_parts).strip()
-    if len(word) < 2 or len(word) > 100 or word.startswith("#") or not word.isprintable():
-        print("Error: enter 2 to 100 printable characters without a leading #.", file=sys.stderr)
+    alnum_count = sum(ch.isalnum() for ch in word)
+    if len(word) < 2 or len(word) > 100 or word.startswith("#") or not word.isprintable() or alnum_count < 2:
+        print("Error: enter 2 to 100 printable characters with at least 2 letters/digits and no leading #.", file=sys.stderr)
         return 1
 
     admin_dir.mkdir(parents=True, exist_ok=True)
@@ -164,6 +165,37 @@ def cmd_block_name(admin_dir: Path, word_parts: list[str]) -> int:
     write_policy(block_file, [*existing, word])
 
     print(f"Added '{word}' to {block_file} (relay hot-reloads within 5 seconds).")
+    return 0
+
+
+def cmd_unblock_name(admin_dir: Path, word_parts: list[str]) -> int:
+    word = " ".join(word_parts).strip()
+    if not word:
+        print("Error: specify a word or phrase to unblock.", file=sys.stderr)
+        return 1
+
+    block_file = admin_dir / "blocked-names.txt"
+    if not block_file.exists():
+        print(f"No blocklist file found at {block_file}.")
+        return 1
+
+    target = word.lower()
+    lines = read_lines(block_file)
+    kept: list[str] = []
+    removed = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and stripped.lower() == target:
+            removed += 1
+        else:
+            kept.append(line)
+
+    if removed == 0:
+        print(f"'{word}' was not found in {block_file}.")
+        return 1
+
+    write_policy(block_file, kept)
+    print(f"Removed '{word}' from {block_file} ({removed} entry removed; relay hot-reloads within 5 seconds).")
     return 0
 
 
@@ -396,6 +428,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_block = sub.add_parser("block-name", help="Append a word or phrase to blocked-names.txt")
     p_block.add_argument("word", nargs="+", help="Word or phrase to block in room/host names")
 
+    p_unblock = sub.add_parser("unblock-name", help="Remove a word or phrase from blocked-names.txt")
+    p_unblock.add_argument("word", nargs="+", help="Word or phrase to remove from blocked-names.txt")
+
     sub.add_parser("list", help="Show all banned IPs and blocked names")
 
     p_status = sub.add_parser("status", help="Show live stats and public rooms for each game")
@@ -416,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_unban_ip(args.admin_dir, args.ip)
     if args.command == "block-name":
         return cmd_block_name(args.admin_dir, args.word)
+    if args.command == "unblock-name":
+        return cmd_unblock_name(args.admin_dir, args.word)
     if args.command == "list":
         return cmd_list(args.admin_dir)
     if args.command == "status":
