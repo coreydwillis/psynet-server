@@ -131,7 +131,7 @@ Set `--http-port` (or `PSYNET_HTTP_PORT`) to expose a lightweight HTTP/1.1 endpo
 - `GET /metrics` — Prometheus text exposition (`psynet_rooms_public`, `psynet_rooms_total`, `psynet_players_in_rooms`, `psynet_relayed_routes`, `psynet_relayed_packets_total`, `psynet_relayed_bytes_total`, `psynet_drops_total{reason=...}`, ban/blocklist counts)
 - `GET /healthz` — returns `200 OK` (`ok`)
 
-Keep `--http-bind` on `127.0.0.1` (or behind a reverse proxy / private network) when exposing metrics.
+Keep `--http-bind` on `127.0.0.1` (or behind a reverse proxy / private network) when exposing metrics. `compose.yaml` leaves the endpoint off and doesn't publish its port. To use it with Docker, add the setting and a port that only this machine can reach, such as `127.0.0.1:9100:9100/tcp`, in `compose.override.yaml`.
 
 ## Connection Tracking on Busy Servers
 
