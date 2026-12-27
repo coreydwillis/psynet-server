@@ -77,6 +77,7 @@ struct RelayRoom {
     std::chrono::steady_clock::time_point last_heartbeat{};
     ByteBudget relayed;
     ByteBudget host_frames; // counts frames, not bytes
+    ByteBudget host_answers; // the same for answers to joins, apart so a rush of joins can't slow the players
     ByteBudget join_requests; // apart, so a rush of them can't slow the players
     unsigned host_ping_ms = 0; // host to this server, as the host measured it. 0 when it hasn't said
 };
@@ -655,8 +656,11 @@ private:
         auto& room = it->second;
         const bool from_host = d.from == room.host_endpoint;
         if (from_host) {
+            if (request) return;
             // A host sends to every player, so each of its rooms gets the shares of its joined players together.
-            if (!request && !room.host_frames.take(1, max_relay_per_sec_ * std::max<std::size_t>(1, joined_count(room)))) {
+            const bool fits = p[4] == 'K' ? room.host_answers.take(1, max_relay_per_sec_)
+                                          : room.host_frames.take(1, max_relay_per_sec_ * std::max<std::size_t>(1, joined_count(room)));
+            if (!fits) {
                 drop();
                 return;
             }
@@ -682,7 +686,7 @@ private:
             const auto route = routes.find(known->second);
             if (route == routes.end()) return;
             // One player never gets more than one player's share, however many are in the room.
-            if (!route->second.host_frames.take(1, max_relay_per_sec_)) {
+            if (p[4] == 'D' && !route->second.host_frames.take(1, max_relay_per_sec_)) {
                 drop();
                 return;
             }

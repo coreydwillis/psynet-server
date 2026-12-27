@@ -569,6 +569,15 @@ void test_security_and_connectivity_hardening() {
             if (!c1.receive().empty()) ++delivered;
         }
         CHECK(delivered == 4);
+
+        // Answers to joins have a share of their own, so many of them can't hold up the players.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        delivered = 0;
+        for (int i = 0; i < 12; ++i) host.send("PSY2K" + h2);
+        while (!c2.receive().empty()) ++delivered;
+        CHECK(delivered == 4);
+        host.send("PSY2D" + h1 + "a");
+        CHECK(c1.receive() == "PSY2D" + r1 + "a");
     }
 
     // UdpTransport::wait_readable returns false when idle, and poll_receive drains >8 empty datagrams to reach real data.
