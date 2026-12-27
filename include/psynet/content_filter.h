@@ -284,48 +284,43 @@ public:
     }
 
     // Splits a name where two neighbors aren't halves of one word: after an ending such as the 's in "Raz's hit",
-    // and around a number of its own such as "5 hit". Joining those would block ordinary names.
+    // and around a number of its own such as "5 hit". Joining those would block ordinary names. An ending stays
+    // with its own word, so "shi't" is still checked as one.
     static std::vector<std::string> split_for_pairs(const std::string& raw) {
-        const auto is_letter = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; };
-        const auto is_digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
-        // Any byte of a non-English letter counts as part of a word.
-        const auto in_word = [&](char c) { return is_letter(c) || is_digit(c) || static_cast<unsigned char>(c) >= 0x80; };
         std::string text;
         text.reserve(raw.size());
-        for (std::size_t i = 0; i < raw.size(); ++i) {
-            const std::string_view rest = std::string_view(raw).substr(i);
-            if (rest.starts_with("\xE2\x80\x99") || rest.starts_with("\xE2\x80\x98")) { // curly apostrophes
-                text.push_back('\'');
-                i += 2;
-            } else {
-                text.push_back(raw[i]);
-            }
+        for (std::size_t pos = 0; pos < raw.size();) {
+            std::uint32_t cp = 0;
+            if (!read_utf8(raw, pos, cp)) cp = ' ';
+            if (is_combining_mark(cp)) continue;
+            text.push_back(cp == 0x2018 || cp == 0x2019 ? '\'' : fold_confusable(cp)); // curly apostrophes
         }
+        const auto is_letter = [](char c) { return c >= 'a' && c <= 'z'; };
+        const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+        const auto ends_at = [&](std::size_t at) { return at == text.size() || !(is_letter(text[at]) || is_digit(text[at])); };
         std::vector<std::string> out(1);
         for (std::size_t i = 0; i < text.size();) {
-            std::size_t skip = 0;
-            if (text[i] == '\'' && i > 0 && in_word(text[i - 1])) {
-                std::string ending;
-                std::size_t end = i + 1;
-                while (end < text.size() && is_letter(text[end]) && ending.size() < 3) {
-                    ending.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(text[end++]))));
-                }
+            const bool after_word = i > 0 && !ends_at(i - 1);
+            std::size_t end = i;
+            if (text[i] == '\'' && after_word) {
+                do ++end; while (end < text.size() && is_letter(text[end]));
                 static constexpr std::string_view endings[] = {"s", "t", "d", "m", "ll", "re", "ve"};
-                if ((end == text.size() || !in_word(text[end])) &&
-                    std::find(std::begin(endings), std::end(endings), ending) != std::end(endings)) {
-                    skip = end - i;
+                const std::string_view ending = std::string_view(text).substr(i + 1, end - i - 1);
+                if (ends_at(end) && std::find(std::begin(endings), std::end(endings), ending) != std::end(endings)) {
+                    out.back().append(ending);
+                    out.emplace_back();
+                    i = end;
+                    continue;
                 }
-            } else if (is_digit(text[i]) && (i == 0 || !in_word(text[i - 1]))) {
-                std::size_t end = i;
+            } else if (is_digit(text[i]) && !after_word) {
                 while (end < text.size() && is_digit(text[end])) ++end;
-                if (end == text.size() || !in_word(text[end])) skip = end - i;
+                if (ends_at(end)) {
+                    out.emplace_back();
+                    i = end;
+                    continue;
+                }
             }
-            if (skip) {
-                out.emplace_back();
-                i += skip;
-            } else {
-                out.back().push_back(text[i++]);
-            }
+            out.back().push_back(text[i++]);
         }
         return out;
     }
@@ -382,7 +377,7 @@ public:
             std::istringstream words(normalize_text(piece));
             for (std::string word; words >> word; before = word) {
                 const std::string pair = before + word;
-                if (!before.empty() && pair.size() >= 4 && matches_single_or_stretched(pair)) {
+                if (pair.size() >= 4 && matches_single_or_stretched(pair)) {
                     return true;
                 }
             }

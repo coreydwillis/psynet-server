@@ -652,6 +652,10 @@ void test_content_filter_hardening() {
     CHECK(!filter.contains_blocked("Corey's Pics"));
     CHECK(!filter.contains_blocked("DON'T TRON"));
     CHECK(!filter.contains_blocked("5 hit combo"));
+    CHECK(!filter.contains_blocked("Raz's\xE2\x80\x94Hit Squad")); // an em dash
+    CHECK(!filter.contains_blocked("Ren\xC3\xA9's hit list"));
+    CHECK(filter.contains_blocked("shi't lobby"));
+    CHECK(filter.contains_blocked("sh\xC3\xAF\xE2\x80\x99t lobby"));
     CHECK(filter.contains_blocked("Raz's sh it"));
     CHECK(filter.contains_blocked("s hit"));
     CHECK(filter.contains_blocked("5 h 1 t"));
