@@ -115,13 +115,23 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 | `PSYNET_PRIVATE_ONLY` | `0` | `1` hides every room from the lists |
 | `PSYNET_ADMIN_DIR` | `./admin` | Folder with the ban and name lists |
 
-`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_TOTAL_KBPS` has no flag. On/off settings also take `true`, `yes`, `false` and `no`. The server doesn't start with an unknown flag, a number out of range or any other on/off value, and says which.
+`psynet_server` also reads `PSYNET_PORT`, `PSYNET_HTTP_PORT`, `PSYNET_HTTP_BIND`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_TOTAL_KBPS` has no flag. On/off settings also take `true`, `yes`, `false` and `no`. The server doesn't start with an unknown flag, a number out of range or any other on/off value, and says which.
 
-`--config` reads `port`, `name` (or `server_name`), `games`, `motd`, `name_<game>`, `motd_<game>`, `max_rooms`, `private_only`, `relay_room_kbps`, `relay_rate_limit`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
+`--config` reads `port`, `http_port`, `http_bind`, `name` (or `server_name`), `games`, `motd`, `name_<game>`, `motd_<game>`, `max_rooms`, `private_only`, `relay_room_kbps`, `relay_rate_limit`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
 
 Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
 
 `PSYNET_STATUS_JSON` writes a status file for dashboards every 5 seconds. It includes totals for each game, and the game and version of each public room.
+
+## HTTP Status and Prometheus Metrics
+
+Set `--http-port` (or `PSYNET_HTTP_PORT`) to expose a lightweight HTTP/1.1 endpoint, bound to `127.0.0.1` by default (`--http-bind` / `PSYNET_HTTP_BIND` to override):
+
+- `GET /status` (or `/status.json`, `/`) — live status JSON (same schema as `PSYNET_STATUS_JSON`)
+- `GET /metrics` — Prometheus text exposition (`psynet_rooms_public`, `psynet_rooms_total`, `psynet_players_in_rooms`, `psynet_relayed_routes`, `psynet_relayed_packets_total`, `psynet_relayed_bytes_total`, `psynet_drops_total{reason=...}`, ban/blocklist counts)
+- `GET /healthz` — returns `200 OK` (`ok`)
+
+Keep `--http-bind` on `127.0.0.1` (or behind a reverse proxy / private network) when exposing metrics.
 
 ## Connection Tracking on Busy Servers
 
