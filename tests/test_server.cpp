@@ -7,6 +7,12 @@
 #include <string>
 #include <thread>
 
+#ifdef __linux__
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 using namespace psynet;
 
 #define CHECK(cond)                                                                  \
@@ -209,13 +215,25 @@ void test_relay_routes() {
     Peer psy_host(server), dcote_host(server), player(server), stranger(server);
     CHECK(psy_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
     CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
-    const std::string route = std::string("\x06") + "INNS-1" + std::string(16, 'i');
+    const std::string head = std::string("\x06") + "INNS-1";
+    const std::string route = head + std::string(16, 'i');
     player.send("PSY2Q" + route);
-    CHECK(dcote_host.receive() == "PSY2Q" + route);
+    const std::string asked = dcote_host.receive();
+    // The host sees the server's own ID for this player, and the player keeps theirs.
+    CHECK(asked.size() == 28 && asked.starts_with("PSY2Q" + head) && asked != "PSY2Q" + route);
+    const std::string host_route = asked.substr(5);
     CHECK(psy_host.receive().empty());
-    dcote_host.send("PSY2D" + route + "secret");
+    // Only a host that answers gets anything more.
+    player.send("PSY2D" + route + "early");
+    dcote_host.send("PSY2K" + route + "guessed");
+    CHECK(dcote_host.receive().empty() && player.receive().empty());
+    dcote_host.send("PSY2K" + host_route + "key");
+    CHECK(player.receive() == "PSY2K" + route + "key");
+    player.send("PSY2R" + route + "answer");
+    CHECK(dcote_host.receive() == "PSY2R" + host_route + "answer");
+    dcote_host.send("PSY2D" + host_route + "secret");
     CHECK(player.receive() == "PSY2D" + route + "secret");
-    psy_host.send("PSY2D" + route + "wrong");
+    psy_host.send("PSY2D" + host_route + "wrong");
     stranger.send("PSY2D" + route + "wrong");
     CHECK(player.receive().empty() && dcote_host.receive().empty());
 }
@@ -228,11 +246,15 @@ void test_relay_limits() {
     Peer host(server), flooder(server);
     CHECK(host.ask(register3("CAMP-9", "psychonauts")).starts_with(registered("CAMP-9")));
     int opened = 0;
+    std::string first; // the ID the host sees for the first player
     const auto open_route = [&](char c) { flooder.send("PSY2Q" + std::string("\x06") + "CAMP-9" + std::string(16, c)); };
     for (char c = 'a'; c < 'a' + 10; ++c) {
         open_route(c);
-        if (!host.receive().empty()) ++opened;
-        else CHECK(flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
+        const std::string asked = host.receive();
+        if (!asked.empty()) {
+            ++opened;
+            if (c == 'a') first = asked.substr(5);
+        } else CHECK(flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
     }
     CHECK(opened == static_cast<int>(RelayServer::kMaxRoutesPerIpPerRoom));
 
@@ -244,21 +266,58 @@ void test_relay_limits() {
         CHECK(!host.receive().empty());
     }
     open_route('z');
-    CHECK(host.receive().ends_with(std::string(16, 'z')));
+    CHECK(!host.receive().empty());
     server.set_route_quiet_time(std::chrono::minutes(1)); // however slow this computer is
     open_route('y');
     CHECK(host.receive().empty() && flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
     open_route('h'); // the quiet one lost its place
     CHECK(host.receive().empty() && flooder.receive() == "PSYRELAY1|ROOM_BUSY|CAMP-9");
 
-    const std::string route = std::string("\x06") + "CAMP-9" + std::string(16, 'a');
     const std::string payload(1000, 'x');
     int delivered = 0;
     for (int i = 0; i < 8; ++i) {
-        host.send("PSY2D" + route + payload);
+        host.send("PSY2D" + first + payload);
         if (!flooder.receive().empty()) ++delivered;
     }
     CHECK(delivered >= 2 && delivered < 8);
+}
+
+// Joins that never finish give way to new ones, and players who joined keep their place.
+void test_unfinished_joins() {
+    RelayServer server;
+    server.set_control_rate_limit(100000);
+    CHECK(server.start(0));
+    Peer host(server), player(server);
+    CHECK(host.ask(register3("CAMP-9", "psychonauts")).starts_with(registered("CAMP-9")));
+    const std::string head = std::string("\x06") + "CAMP-9";
+    const std::string mine = head + std::string(16, 'p');
+    player.send("PSY2Q" + mine);
+    const std::string seen = host.receive().substr(5);
+    host.send("PSY2K" + seen + "key");
+    CHECK(!player.receive().empty());
+    player.send("PSY2R" + mine + "answer");
+    CHECK(host.receive() == "PSY2R" + seen + "answer");
+    host.send("PSY2D" + seen + "welcome");
+    CHECK(player.receive() == "PSY2D" + mine + "welcome");
+
+#ifdef __linux__
+    // Linux can send from any address in 127.0.0.0/8, so these come from 100 different ones.
+    for (int i = 0; i < 100; ++i) {
+        const int s = ::socket(AF_INET, SOCK_DGRAM, 0);
+        sockaddr_in from{}, to{};
+        from.sin_family = to.sin_family = AF_INET;
+        from.sin_addr.s_addr = htonl(0x7f010001u + static_cast<unsigned>(i));
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        to.sin_port = htons(server.local_port());
+        CHECK(::bind(s, reinterpret_cast<sockaddr*>(&from), sizeof from) == 0);
+        const std::string ask = "PSY2Q" + head + std::string(15, 'q') + static_cast<char>(i);
+        CHECK(::sendto(s, ask.data(), ask.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to) > 0);
+        ::close(s);
+        CHECK(!host.receive().empty()); // every one of them gets a place
+    }
+#endif
+    player.send("PSY2D" + mine + "still here");
+    CHECK(host.receive() == "PSY2D" + seen + "still here");
 }
 
 void test_host_ping() {
@@ -331,6 +390,7 @@ int main() {
     test_ownership_bans_and_rate();
     test_relay_routes();
     test_relay_limits();
+    test_unfinished_joins();
     test_host_ping();
     test_menu_players();
     std::cout << "All server tests passed\n";

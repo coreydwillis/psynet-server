@@ -93,6 +93,14 @@ Send `PSYRELAY1|MENU_LEAVE` when leaving the menu. A player who stops sending di
 "PSY2" | type (1 byte) | code length (1 byte) | code | connection ID (16 bytes) | payload
 ```
 
-The relay doesn't read the payload. The player picks a random connection ID and sends `Q` with no payload to open a route. The host can send `K` and `D`, and the player can send `R` and `D`. Each route reaches one player. It closes after 30 seconds without a frame from that player, and a room holds 32, with at most 8 from one address. A new player from an address with 8 takes the place of one that hasn't sent anything for 12 seconds, so send something at least every 5 seconds, even while playing over a direct connection. A room's relayed traffic is capped (2 MiB a second by default), and frames over the cap are dropped. The payload can be up to 2048 bytes. If the code doesn't exist, the answer to `Q` is `PSYRELAY1|NOTFOUND|<code>`. If there's no route left, it's `PSYRELAY1|ROOM_BUSY|<code>`, and trying again a few seconds later can work.
+The relay doesn't read the payload. The player picks a random connection ID and sends `Q` with no payload to open a route. The host can send `K` and `D`, and the player can send `R` and `D`. Each route reaches one player.
+
+The host sees a different connection ID than the one the player picked. The server swaps the two in both directions, so treat the ID as opaque and use the one you receive.
+
+Nothing but `Q` reaches the host until the host has answered it. A player counts as joined once the host has sent `D` after that player's first `R` or `D`. Until then, the player can send only 16 KiB a second, and the oldest unfinished join makes room when 64 are waiting.
+
+A route closes after 30 seconds without a frame from that player. A room holds 32 joined players, with at most 8 routes from one address. A new player from an address with 8 takes the place of one that hasn't sent anything for 12 seconds, so send something at least every 5 seconds, even while playing over a direct connection.
+
+A room's relayed traffic is capped (2 MiB a second by default), and one player can use a quarter of it. The server can also have a cap for all rooms together. Frames over a cap are dropped. The payload can be up to 2048 bytes. If the code doesn't exist, the answer to `Q` is `PSYRELAY1|NOTFOUND|<code>`. If there's no route left, it's `PSYRELAY1|ROOM_BUSY|<code>`, and trying again a few seconds later can work.
 
 Brain Tumbler's [`psynet.cpp`](https://github.com/coreydwillis/brain-tumbler/blob/main/src/net/psynet.cpp) is a working client, with encryption and the switch to a direct connection.

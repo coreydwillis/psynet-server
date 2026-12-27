@@ -109,6 +109,11 @@ int main(int argc, char** argv) {
         const int parsed = std::atoi(v);
         if (parsed >= 4 && parsed <= 1048576) relay_room_kbps = static_cast<std::size_t>(parsed);
     }
+    std::size_t relay_total_kbps = 0;
+    if (const char* v = setting("RELAY_TOTAL_KBPS")) {
+        const int parsed = std::atoi(v);
+        if (parsed >= 4 && parsed <= 16777216) relay_total_kbps = static_cast<std::size_t>(parsed);
+    }
     if (const char* v = setting("MAX_ROOMS")) {
         const int parsed = std::atoi(v);
         if (parsed >= 1 && parsed <= 1024) max_rooms = static_cast<std::size_t>(parsed);
@@ -208,6 +213,7 @@ int main(int argc, char** argv) {
     psynet::RelayServer server;
     server.set_max_rooms(max_rooms);
     if (relay_room_kbps) server.set_relay_room_bytes_per_sec(relay_room_kbps * 1024);
+    if (relay_total_kbps) server.set_relay_total_bytes_per_sec(relay_total_kbps * 1024);
     std::string games_error;
     if (!games.empty() && !server.set_games(games, games_error)) {
         std::cerr << "[psynet] Invalid games setting: " << games_error << "\n";

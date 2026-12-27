@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <random>
 #include <string>
@@ -26,9 +27,32 @@
 
 namespace psynet {
 
+// Bytes used in the current second.
+struct ByteBudget {
+    std::chrono::steady_clock::time_point window{};
+    std::size_t used = 0;
+
+    bool take(std::size_t bytes, std::size_t limit) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - window >= std::chrono::seconds(1)) {
+            window = now;
+            used = 0;
+        }
+        if (used + bytes > limit) return false;
+        used += bytes;
+        return true;
+    }
+};
+
 struct RelayClientEntry {
     Endpoint endpoint{};
     std::chrono::steady_clock::time_point last_seen{};
+    std::string host_id{}; // the connection ID the host sees, picked by this server
+    bool answered = false; // the host answered, so it receives what is sent to it
+    bool talking = false;  // the player answered the host
+    bool joined = false;   // the host accepted that answer
+    std::uint64_t opened = 0;
+    ByteBudget sent{};
 };
 
 struct RelayRoom {
@@ -44,10 +68,11 @@ struct RelayRoom {
     std::string server_name;
     bool is_public = true;
     bool has_password = false;
-    std::unordered_map<std::string, RelayClientEntry> routes;
+    std::unordered_map<std::string, RelayClientEntry> routes; // by the player's connection ID
+    std::unordered_map<std::string, std::string> host_ids;    // the host's connection ID to the player's
     std::chrono::steady_clock::time_point last_heartbeat{};
-    std::chrono::steady_clock::time_point relay_window{};
-    std::size_t relay_window_bytes = 0;
+    ByteBudget relayed;
+    ByteBudget join_requests; // apart, so a rush of them can't slow the players
     unsigned host_ping_ms = 0; // host to this server, as the host measured it. 0 when it hasn't said
 };
 
@@ -75,6 +100,7 @@ public:
     static constexpr std::size_t kMaxTrackedIps = 4096;
     static constexpr std::size_t kMaxReplyBytesPerIp = 16 * 1024; // per second
     static constexpr std::size_t kDefaultRelayRoomBytesPerSec = 2 * 1024 * 1024;
+    static constexpr std::size_t kDefaultRelayTotalBytesPerSec = 64 * 1024 * 1024;
     static constexpr std::size_t kMaxListResults = 64;
     static constexpr std::size_t kMaxMenuPlayers = 256;
     static constexpr std::size_t kMaxMenuPlayersPerIp = 4;
@@ -85,6 +111,9 @@ public:
     static constexpr std::size_t kDefaultRelayRatePerSec = 400;
     static constexpr std::size_t kMaxControlPacketBytes = 512;
     static constexpr std::size_t kMaxRelayPacketBytes = 2048;
+    static constexpr std::size_t kMaxPendingPerRoom = 64; // players still joining, beside kMaxRoutesPerRoom who have
+    static constexpr std::size_t kPendingRouteBytesPerSec = 16 * 1024;
+    static constexpr std::size_t kJoinRequestBytesPerSec = 64 * 1024; // per room
 
     bool start(std::uint16_t port = kDefaultPort) {
         started_at_ = std::chrono::steady_clock::now();
@@ -131,6 +160,10 @@ public:
     // Relayed bytes per second that one room may use, so the relay can't be used as a free tunnel.
     void set_relay_room_bytes_per_sec(std::size_t bytes) {
         relay_room_bytes_per_sec_ = std::max<std::size_t>(4096, bytes);
+    }
+    // Relayed bytes per second for all rooms together.
+    void set_relay_total_bytes_per_sec(std::size_t bytes) {
+        relay_total_bytes_per_sec_ = std::max<std::size_t>(4096, bytes);
     }
     void set_server_label(const std::string& label) {
         server_label_ = sanitize_field(label, 48);
@@ -419,6 +452,25 @@ private:
         return out;
     }
 
+    static std::size_t joined_count(const RelayRoom& room) {
+        return static_cast<std::size_t>(std::count_if(room.routes.begin(), room.routes.end(),
+                                                      [](const auto& entry) { return entry.second.joined; }));
+    }
+
+    static void close_route(RelayRoom& room, std::unordered_map<std::string, RelayClientEntry>::iterator route) {
+        room.host_ids.erase(route->second.host_id);
+        room.routes.erase(route);
+    }
+
+    std::string random_id() {
+        std::string id;
+        for (int i = 0; i < 4; ++i) {
+            const std::uint32_t part = random_();
+            for (int shift = 0; shift < 32; shift += 8) id.push_back(static_cast<char>(part >> shift & 0xff));
+        }
+        return id;
+    }
+
     static bool read_player_count(std::string_view input, unsigned& value) {
         const auto result = std::from_chars(input.data(), input.data() + input.size(), value);
         return result.ec == std::errc{} && result.ptr == input.data() + input.size() && value <= 16;
@@ -479,14 +531,27 @@ private:
             return;
         }
         auto& room = it->second;
-        std::string id(p.begin()+6+p[5], p.begin()+22+p[5]);
+        const auto id_at = p.begin() + 6 + p[5];
+        const std::string id(id_at, id_at + 16);
         auto& routes = room.routes;
         auto now = std::chrono::steady_clock::now();
+        // The host sees this server's own random ID for each player. When it uses that ID, it really
+        // is at its address. The ID means nothing to the games, and each side only ever sees one.
+        const auto forward = [&](const Endpoint& to, const std::string& as) {
+            auto frame = p;
+            std::copy(as.begin(), as.end(), frame.begin() + 6 + p[5]);
+            transport_.send_to(to, frame);
+        };
         if (d.from == room.host_endpoint) {
             if (p[4] != 'K' && p[4] != 'D') return;
-            auto route = routes.find(id);
+            const auto known = room.host_ids.find(id);
+            if (known == room.host_ids.end()) return;
+            const auto route = routes.find(known->second);
             if (route == routes.end() || !take_room_relay_budget(room, p.size())) return;
-            transport_.send_to(route->second.endpoint, p);
+            route->second.answered = true;
+            if (p[4] == 'D' && route->second.talking && !route->second.joined && joined_count(room) < kMaxRoutesPerRoom)
+                route->second.joined = true;
+            forward(route->second.endpoint, route->first);
         } else {
             if (request && !routes.count(id)) {
                 // One address can hold only a few of a room's join slots, so it can't fill them all.
@@ -499,21 +564,37 @@ private:
                 }
                 // Someone who left or lost their connection makes room for the next player there.
                 if (from_ip >= kMaxRoutesPerIpPerRoom && now - quietest->second.last_seen > route_quiet_) {
-                    routes.erase(quietest);
+                    close_route(room, quietest);
                     --from_ip;
                 }
-                if (from_ip >= kMaxRoutesPerIpPerRoom || routes.size() >= kMaxRoutesPerRoom) {
+                const std::size_t joined = joined_count(room);
+                if (from_ip >= kMaxRoutesPerIpPerRoom || joined >= kMaxRoutesPerRoom) {
                     send_text(transport_, d.from, "PSYRELAY1|ROOM_BUSY|" + code);
                     return;
                 }
-                routes.emplace(id, RelayClientEntry{d.from, now});
+                // Unfinished joins can't keep players out: the oldest one makes room.
+                if (routes.size() - joined >= kMaxPendingPerRoom) {
+                    auto oldest = routes.end();
+                    for (auto r = routes.begin(); r != routes.end(); ++r) {
+                        if (!r->second.joined && (oldest == routes.end() || r->second.opened < oldest->second.opened)) oldest = r;
+                    }
+                    close_route(room, oldest);
+                }
+                RelayClientEntry entry{d.from, now};
+                entry.host_id = random_id();
+                entry.opened = ++routes_opened_;
+                room.host_ids[entry.host_id] = id;
+                routes.emplace(id, std::move(entry));
             }
             auto route = routes.find(id);
             if (route == routes.end() || !(route->second.endpoint == d.from)) return;
             if (!request && p[4] != 'R' && p[4] != 'D') return;
+            // A real host answers a join first. Until it does, nothing else is sent to its address.
+            if (!request && !route->second.answered) return;
             route->second.last_seen = now; // still here, even when the room is over its budget
-            if (!take_room_relay_budget(room, p.size())) return;
-            transport_.send_to(room.host_endpoint, p);
+            if (!request) route->second.talking = true;
+            if (!take_player_budget(room, route->second, static_cast<char>(p[4]), p.size())) return;
+            forward(room.host_endpoint, route->second.host_id);
         }
         ++relayed_packets_;
     }
@@ -827,6 +908,20 @@ private:
         transport_.send_to(from, {reply.begin(), reply.end()});
     }
 
+    // Whether a frame from this player still fits what they may use this second. Nobody can take more
+    // than a quarter of the room's share, or much at all before they have joined.
+    bool take_player_budget(RelayRoom& room, RelayClientEntry& route, char type, std::size_t bytes) {
+        if (type == 'Q') return room.join_requests.take(bytes, kJoinRequestBytesPerSec) || drop();
+        const std::size_t limit = route.joined ? std::max(relay_room_bytes_per_sec_ / 4, kMaxRelayPacketBytes * 2)
+                                               : kPendingRouteBytesPerSec;
+        return (route.sent.take(bytes, limit) || drop()) && take_room_relay_budget(room, bytes);
+    }
+
+    bool drop() {
+        ++relay_rate_limited_drops_;
+        return false;
+    }
+
     static bool valid_menu_state(const std::string& state) {
         return state.size() <= kMaxMenuState && std::all_of(state.begin(), state.end(), [](unsigned char c) {
             return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
@@ -842,9 +937,11 @@ private:
             if (age > room_ttl_sec_) {
                 it = rooms_.erase(it);
             } else {
-                std::erase_if(it->second.routes, [now](const auto& entry) {
-                    return now - entry.second.last_seen > std::chrono::seconds(30);
-                });
+                for (auto route = it->second.routes.begin(); route != it->second.routes.end();) {
+                    const auto next = std::next(route);
+                    if (now - route->second.last_seen > std::chrono::seconds(30)) close_route(it->second, route);
+                    route = next;
+                }
                 ++it;
             }
         }
@@ -873,17 +970,8 @@ private:
     }
 
     bool take_room_relay_budget(RelayRoom& room, std::size_t bytes) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - room.relay_window >= std::chrono::seconds(1)) {
-            room.relay_window = now;
-            room.relay_window_bytes = 0;
-        }
-        if (bytes > relay_room_bytes_per_sec_ - std::min(room.relay_window_bytes, relay_room_bytes_per_sec_)) {
-            ++relay_rate_limited_drops_;
-            return false;
-        }
-        room.relay_window_bytes += bytes;
-        return true;
+        return (room.relayed.take(bytes, relay_room_bytes_per_sec_) &&
+                relayed_total_.take(bytes, relay_total_bytes_per_sec_)) || drop();
     }
 
     void check_hot_reload() {
@@ -961,11 +1049,14 @@ private:
     std::size_t control_send_bytes_ = 0;
     std::size_t unproven_send_bytes_ = 0;
     std::size_t relay_room_bytes_per_sec_ = kDefaultRelayRoomBytesPerSec;
+    std::uint64_t routes_opened_ = 0;
     std::size_t max_rooms_ = kMaxRooms;
     std::chrono::milliseconds route_quiet_{12000}; // games send something every 5 seconds
     std::size_t max_control_per_sec_ = kDefaultControlRatePerSec;
     std::size_t max_relay_per_sec_ = kDefaultRelayRatePerSec;
     float room_ttl_sec_ = 30.0f;
+    std::size_t relay_total_bytes_per_sec_ = kDefaultRelayTotalBytesPerSec;
+    ByteBudget relayed_total_;
     std::chrono::steady_clock::time_point started_at_{std::chrono::steady_clock::now()};
     std::uint64_t relayed_packets_ = 0;
     std::uint64_t rate_limited_drops_ = 0;

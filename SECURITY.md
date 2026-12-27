@@ -8,6 +8,7 @@ Please don't open a public issue. Use **Security > Advisories > Report a vulnera
 
 - Accepts only the games in `PSYNET_GAMES`, and limits the rooms of each game, each address and the whole server.
 - Lets only the address that created a room change or remove it. A room can't move to another game.
+- Passes a player's traffic to a host only after the host has answered that player, so the relay can't be pointed at someone who isn't hosting. Unfinished joins can't fill a room, and one player can't use all of its traffic.
 - Never puts a host's address in a PsyNet 2 room list.
 - Sends a `LIST3` or `GAMES` answer only after the asker proves it can receive at its address. It also caps how much the directory sends per second, so it's a poor tool for flooding others.
 - Limits messages per address, checks every field, and filters names.
