@@ -444,11 +444,13 @@ private:
         room.routes.erase(route);
     }
 
+    // 16 bytes that nobody outside can predict, without asking the system for more randomness.
     std::string random_id() {
         std::string id;
-        for (int i = 0; i < 4; ++i) {
-            const std::uint32_t part = random_();
-            for (int shift = 0; shift < 32; shift += 8) id.push_back(static_cast<char>(part >> shift & 0xff));
+        const std::string count = std::to_string(++ids_made_);
+        for (const char half : {'a', 'b'}) {
+            const std::uint64_t part = id_key_(count + half);
+            for (int shift = 0; shift < 64; shift += 8) id.push_back(static_cast<char>(part >> shift & 0xff));
         }
         return id;
     }
@@ -486,8 +488,8 @@ private:
         return !full({}, max_rooms_) || free_one({});
     }
 
-    // Counts another room code that this address tried or registered. The same one again is free, so
-    // waiting for a friend's room costs nothing.
+    // Counts another room code that this address tried or registered. Repeating the last one is free,
+    // so waiting for a friend's room costs nothing.
     bool count_code(const Endpoint& from, const std::string& code) {
         auto& use = code_counts_.at(from.ip, std::chrono::steady_clock::now());
         const auto id = static_cast<std::uint32_t>(std::hash<std::string>{}(code)) | 1u;
@@ -680,7 +682,7 @@ private:
             const std::string& code = parts[2];
             if (!is_valid_room_code(code)) return;
 
-            // A host that can shows an address proof after the last field. See PROVE.
+            // A host can add an address proof after the last field. See PROVE.
             const bool proven = parts.size() == 14 && proof_.check(parts[13], dgram.from.ip, dgram.from.port,
                                                                    std::chrono::steady_clock::now());
             if ((parts.size() != 13 && !proven) || !valid_public_name(parts[7], 32) || !valid_public_name(parts[10], 48) ||
@@ -938,8 +940,12 @@ private:
     // Whether a frame from this player still fits what they may use this second. Nobody can take more
     // than a quarter of the room's share, or much at all before they have joined.
     bool take_player_budget(RelayRoom& room, RelayClientEntry& route, char type, std::size_t bytes) {
-        if (type == 'Q') return room.join_requests.take(bytes, kJoinRequestBytesPerSec) || drop();
-        const std::size_t limit = route.joined ? std::max(relay_room_bytes_per_sec_ / 4, kMaxRelayPacketBytes * 2)
+        if (type == 'Q') {
+            return (room.join_requests.take(bytes, kJoinRequestBytesPerSec) &&
+                    relayed_total_.take(bytes, relay_total_bytes_per_sec_)) || drop();
+        }
+        // Always enough for one full frame, however low the room's limit is
+        const std::size_t limit = route.joined ? std::max(relay_room_bytes_per_sec_ / 4, kMaxRelayPacketBytes + 128)
                                                : kPendingRouteBytesPerSec;
         return (route.sent.take(bytes, limit) || drop()) && take_room_relay_budget(room, bytes);
     }
@@ -1052,8 +1058,10 @@ private:
     AddressCounts control_counts_; // messages
     AddressCounts relay_counts_;   // frames
     AddressCounts reply_counts_;   // bytes
-    AddressCounts code_counts_{std::chrono::seconds(60)}; // different room codes
+    AddressCounts code_counts_{std::chrono::seconds(60), true}; // different room codes
     AddressProof proof_;
+    KeyedHash id_key_;
+    std::uint64_t ids_made_ = 0;
     std::unordered_set<std::string> banned_ips_;
     ContentWordFilter content_filter_;
     std::vector<GameRule> games_{{"psychonauts", 0}};

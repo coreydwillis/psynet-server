@@ -166,6 +166,13 @@ void test_address_limits() {
     CHECK(counts.at("192.0.2.1", now).amount >= 40);
     CHECK(counts.at("192.0.2.1", now + std::chrono::seconds(1)).amount == 0);
 
+    // A long count goes to the newest address on a place, so a flood can't use up everyone's.
+    AddressCounts codes(std::chrono::seconds(60), true);
+    for (int i = 0; i < 300000; ++i) ++codes.at("10." + std::to_string(i >> 16) + "." + std::to_string(i), now).amount;
+    CHECK(codes.at("192.0.2.1", now).amount == 0);
+    codes.at("192.0.2.1", now).amount = 7;
+    CHECK(codes.at("192.0.2.1", now).amount == 7);
+
     const AddressProof proof;
     const std::string token = proof.token("192.0.2.1", 5000, now);
     CHECK(token.size() <= 20 && token[1] == '-');

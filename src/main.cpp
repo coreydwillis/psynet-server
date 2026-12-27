@@ -5,7 +5,9 @@
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
+#include <exception>
 #include <iostream>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -210,6 +212,12 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
+    try {
+        (void)std::random_device{}();
+    } catch (const std::exception& error) {
+        std::cerr << "[psynet] The system has no source of randomness: " << error.what() << "\n";
+        return 1;
+    }
     psynet::RelayServer server;
     server.set_max_rooms(max_rooms);
     if (relay_room_kbps) server.set_relay_room_bytes_per_sec(relay_room_kbps * 1024);
