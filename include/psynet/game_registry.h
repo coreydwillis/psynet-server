@@ -33,7 +33,9 @@ struct GameKey {
     unsigned number;
     std::string_view public_key;
 };
-inline constexpr std::array<GameKey, 0> kGameKeys = {};
+inline constexpr std::array<GameKey, 1> kGameKeys = {{
+    {"psychonauts", 1, "c6da3ff966c90bd334d68c3ade597d73d3025ef5043dffb0022871f4e2f04244"},
+}};
 
 inline const KnownGame* find_known_game(std::string_view id) {
     for (const auto& game : kKnownGames) {

@@ -35,6 +35,8 @@ bool has(const std::string& text, const std::string& part) { return text.find(pa
 struct Peer {
     RelayServer& server;
     UdpTransport socket;
+    // A public room of a game with a key is also asked to sign itself. Only the tests of that want to see it.
+    inline static bool sees_sign_room = false;
 
     explicit Peer(RelayServer& s) : server(s) { CHECK(socket.bind(0)); }
 
@@ -45,7 +47,10 @@ struct Peer {
         ReceivedDatagram d;
         for (int i = 0; i < 30; ++i) {
             server.poll_once();
-            if (socket.poll_receive(d)) return {d.payload.begin(), d.payload.end()};
+            while (socket.poll_receive(d)) {
+                const std::string text(d.payload.begin(), d.payload.end());
+                if (sees_sign_room || !text.starts_with("PSYRELAY1|SIGN_ROOM|")) return text;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         return {};
@@ -247,6 +252,7 @@ std::string host_signed(Peer& host, const std::string& code, const SigningKey& k
 
 void test_official_rooms() {
     const SigningKey old_key = test_key(1), new_key = test_key(2);
+    Peer::sees_sign_room = true;
     const std::string keys = "mygame:1:" + hex(public_key_of(old_key)) + ",mygame:2:" + hex(public_key_of(new_key));
     std::string error;
     const auto set_up = [&](RelayServer& server, bool required) {
@@ -347,6 +353,18 @@ void test_official_rooms() {
     quiet.set_private_only(true);
     Peer invited(quiet);
     CHECK(invited.ask(register3("GOOD-1", "mygame")).starts_with(registered("GOOD-1")) && invited.receive().empty());
+
+    // The registry's own keys: a server that sets nothing asks for a signature, and still lists everyone.
+    for (const GameKey& k : kGameKeys) {
+        const std::string game(k.game);
+        RelayServer plain;
+        set_games(plain, game);
+        CHECK(plain.has_keys(game) && !plain.official_only(game) && plain.start(0));
+        Peer host(plain), looker(plain);
+        CHECK(host.ask(register3("CAMP-1", game)).starts_with(registered("CAMP-1")));
+        CHECK(host.receive().ends_with("|0") && looker.list("PSYRELAY1|LIST3|" + game).size() == 1);
+    }
+    Peer::sees_sign_room = false;
 }
 
 void test_server_for_one_game() {
