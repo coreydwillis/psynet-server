@@ -88,12 +88,13 @@ Changes apply within 5 seconds, with no restart. They cover every game on the se
 
 ```sh
 python3 scripts/psynet_admin.py ban-ip 203.0.113.42 "room spam"
+python3 scripts/psynet_admin.py ban-ip 203.0.113.0/24 "same person, new address"
 python3 scripts/psynet_admin.py unban-ip 203.0.113.42
 python3 scripts/psynet_admin.py block-name badword
 python3 scripts/psynet_admin.py list
 ```
 
-You can also edit `admin/banned-ips.txt` and `admin/blocked-names.txt`, one entry per line. The server must be able to read them, so keep them at mode 644. Anything after `#` in the ban list is a note. The blocked names add to a built-in list. Git ignores both files, since they can hold player addresses.
+You can also edit `admin/banned-ips.txt` and `admin/blocked-names.txt`, one entry per line. The server must be able to read them, so keep them at mode 644. Anything after `#` in the ban list is a note. The ban list takes IPv4 addresses and ranges from `/8` to `/32`, up to 20,000 addresses and 1,000 ranges. The log says how many lines it skipped, and says so if it can't use the file. A ban also closes the rooms and connections that address has open. The blocked names add to a built-in list. Git ignores both files, since they can hold player addresses.
 
 ## Settings
 
@@ -104,15 +105,16 @@ Set these in `.env`, then run `docker compose up -d --wait`.
 | `PSYNET_GAMES` | `psychonauts, dcote` | Accepted games, each with an optional room limit |
 | `PSYNET_MAX_ROOMS` | `128` | Rooms for all games together, up to 1024 |
 | `PSYNET_RELAY_ROOM_KBPS` | `2048` | Relayed traffic one room may use, in KiB a second |
+| `PSYNET_RELAY_RATE_LIMIT` | `400` | Relay messages a second from one player's address, and from a host to each player. Up to 100000 |
 | `PSYNET_RELAY_TOTAL_KBPS` | `65536` | Relayed traffic for all rooms together, in KiB a second. Lower it if your provider charges for traffic |
 | `PSYNET_NAME` | `PsyNet 2 Community` | Server name shown to players |
 | `PSYNET_MOTD` | none | Message shown to players |
 | `PSYNET_PRIVATE_ONLY` | `0` | `1` hides every room from the lists |
 | `PSYNET_ADMIN_DIR` | `./admin` | Folder with the ban and name lists |
 
-`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_ROOM_KBPS` has no flag.
+`psynet_server` also reads `PSYNET_PORT`, `PSYNET_BANLIST`, `PSYNET_BLOCKLIST` and `PSYNET_STATUS_JSON`. Run it with `--help` for its flags. `PSYNET_RELAY_TOTAL_KBPS` has no flag. On/off settings also take `true`, `yes`, `false` and `no`. The server doesn't start with an unknown flag, a number out of range or any other on/off value, and says which.
 
-`--config` reads `port`, `name` (or `server_name`), `games`, `motd`, `max_rooms`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
+`--config` reads `port`, `name` (or `server_name`), `games`, `motd`, `max_rooms`, `private_only`, `relay_room_kbps`, `relay_rate_limit`, `blocklist`, `banlist` and `status_json` from a file, one `key = value` a line. It ignores any other key. Environment variables and flags override the file.
 
 Without Docker, `PSYNET_GAMES` defaults to `psychonauts` and `PSYNET_MAX_ROOMS` to 256.
 

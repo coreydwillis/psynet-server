@@ -13,12 +13,6 @@
 #include <unistd.h>
 #endif
 
-#ifdef __linux__
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
-
 using namespace psynet;
 
 #define CHECK(cond)                                                                  \
@@ -214,6 +208,8 @@ void test_bad_input() {
     CHECK(peer.ask(register3("R-1", "dcote") + "|extra") == "PSYRELAY1|INVALID_NAME|R-1");
     CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|9|8|coop|A|Jack|1|0|Room|dcote|1") == "PSYRELAY1|INVALID_ROOM|R-1");
     CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
+    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|steam_support|A|Jack|1|0|Room|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
+    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|steam-support|Jack|1|0|Room|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
     // Commands from before rooms had a game are gone, so old clients get no answer.
     for (const char* ignored : {"PSYRELAY1|REGISTER|R-1|1|16|coop|CAMA|Raz", "PSYRELAY1|LIST", "PSYRELAY1|LIST2",
                                 "PSYRELAY1|REGISTER2|R-1|1|16|coop|CAMA|Raz|1|0|My camp", "PSYRELAY1|JOIN|R-1",
@@ -241,6 +237,16 @@ void test_ownership_bans_and_rate() {
     CHECK(attacker.receive().empty() && server.active_room_count() == 1);
     server.load_ip_banlist_text("# notes\n127.0.0.1 # spam\n");
     CHECK(attacker.ask("PSYRELAY1|PING|psychonauts").empty());
+    server.load_ip_banlist_text("198.51.100.0/24\n127.0.0.99/8 # range\n1.2.3\n1.2.3.256\n10.0.0.0/33\n010.0.0.0/8\n0.0.0.0/0\n::1\nhost\n\n# note\n");
+    CHECK(server.banned_ip_count() == 2 && server.skipped_ban_count() == 7);
+    CHECK(attacker.ask("PSYRELAY1|PING|psychonauts").empty());
+    std::string many;
+    for (int i = 0; i < 1005; ++i) many += "10." + std::to_string(i / 256) + "." + std::to_string(i % 256) + ".0/24\n";
+    RelayServer full;
+    full.load_ip_banlist_text(many);
+    CHECK(full.banned_ip_count() == RelayServer::kMaxBannedRanges && full.skipped_ban_count() == 5);
+    server.unban_ip(" 127.0.0.0/8 ");
+    CHECK(attacker.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|0|0");
     server.load_ip_banlist_text("");
     server.set_control_rate_limit(3);
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
@@ -499,7 +505,7 @@ void test_security_and_connectivity_hardening() {
         CHECK(host.ask(register3("EVICT1", "psychonauts")).starts_with(registered("EVICT1")));
         const std::string route = std::string("\x06") + "EVICT1" + std::string(16, 'e');
         client.send("PSY2Q" + route);
-        CHECK(host.receive().starts_with(std::string("PSY2Q\x06") + "EVICT1"));
+        CHECK(host.receive().starts_with("PSY2Q" + route.substr(0, 7)));
         const std::string menu = "PSYRELAY1|MENU|psychonauts|7|Raz|raz,1,2,3";
         const std::string ch = host.ask(menu);
         CHECK(ch.starts_with(kChallenge));
@@ -521,26 +527,26 @@ void test_security_and_connectivity_hardening() {
         const std::string r2 = std::string("\x06") + "SCALE1" + std::string(16, '2');
         c1.send("PSY2Q" + r1);
         const std::string q1 = host.receive();
-        CHECK(q1.starts_with(std::string("PSY2Q\x06") + "SCALE1") && q1.size() == 5 + r1.size());
-        const std::string host_r1 = q1.substr(5);
+        CHECK(q1.starts_with("PSY2Q" + r1.substr(0, 7)) && q1.size() == 5 + r1.size());
+        const std::string h1 = q1.substr(5); // the ID the host sees
         c2.send("PSY2Q" + r2);
         const std::string q2 = host.receive();
-        CHECK(q2.starts_with(std::string("PSY2Q\x06") + "SCALE1") && q2.size() == 5 + r2.size());
-        const std::string host_r2 = q2.substr(5);
+        CHECK(q2.starts_with("PSY2Q" + r2.substr(0, 7)) && q2.size() == 5 + r2.size());
+        const std::string h2 = q2.substr(5);
 
         // Complete join handshake for both clients so joined_count(room) == 2.
-        host.send("PSY2K" + host_r1);
+        host.send("PSY2K" + h1);
         CHECK(c1.receive() == "PSY2K" + r1);
         c1.send("PSY2R" + r1);
-        CHECK(host.receive() == "PSY2R" + host_r1);
-        host.send("PSY2D" + host_r1 + "hi");
+        CHECK(host.receive() == "PSY2R" + h1);
+        host.send("PSY2D" + h1 + "hi");
         CHECK(c1.receive() == "PSY2D" + r1 + "hi");
 
-        host.send("PSY2K" + host_r2);
+        host.send("PSY2K" + h2);
         CHECK(c2.receive() == "PSY2K" + r2);
         c2.send("PSY2R" + r2);
-        CHECK(host.receive() == "PSY2R" + host_r2);
-        host.send("PSY2D" + host_r2 + "hi");
+        CHECK(host.receive() == "PSY2R" + h2);
+        host.send("PSY2D" + h2 + "hi");
         CHECK(c2.receive() == "PSY2D" + r2 + "hi");
 
         // Wait for a fresh 1-second relay window, then send 4 packets to c1 and 4 to c2 (8 total).
@@ -548,12 +554,30 @@ void test_security_and_connectivity_hardening() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1100));
         int delivered = 0;
         for (int i = 0; i < 4; ++i) {
-            host.send("PSY2D" + host_r1 + "a");
+            host.send("PSY2D" + h1 + "a");
             if (!c1.receive().empty()) ++delivered;
-            host.send("PSY2D" + host_r2 + "b");
+            host.send("PSY2D" + h2 + "b");
             if (!c2.receive().empty()) ++delivered;
         }
         CHECK(delivered == 8);
+
+        // The room's share can't all go to one player.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        delivered = 0;
+        for (int i = 0; i < 6; ++i) {
+            host.send("PSY2D" + h1 + "a");
+            if (!c1.receive().empty()) ++delivered;
+        }
+        CHECK(delivered == 4);
+
+        // Answers to joins have a share of their own, so many of them can't hold up the players.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        delivered = 0;
+        for (int i = 0; i < 12; ++i) host.send("PSY2K" + h2);
+        while (!c2.receive().empty()) ++delivered;
+        CHECK(delivered == 4);
+        host.send("PSY2D" + h1 + "a");
+        CHECK(c1.receive() == "PSY2D" + r1 + "a");
     }
 
     // UdpTransport::wait_readable returns false when idle, and poll_receive drains >8 empty datagrams to reach real data.
