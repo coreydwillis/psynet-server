@@ -483,11 +483,14 @@ void test_ownership_bans_and_rate() {
     server.unban_ip(" 127.0.0.0/8 ");
     CHECK(attacker.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|0|0");
     server.load_ip_banlist_text("");
+    SteadyTime now = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    server.set_limit_clock([&] { return now; });
     server.set_control_rate_limit(3);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     bool limited = false;
     for (int i = 0; i < 6; ++i) limited |= attacker.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|RATE_LIMIT";
     CHECK(limited);
+    now += std::chrono::seconds(1);
+    CHECK(attacker.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|0|0");
 }
 
 // The relay forwards one room's frames to its own host and player, whatever the game.
@@ -631,6 +634,8 @@ void test_proven_hosts() {
 // After many different codes, an address learns nothing about unlisted rooms, and can still join listed ones.
 void test_code_guesses() {
     RelayServer server;
+    SteadyTime now{std::chrono::seconds(120)};
+    server.set_limit_clock([&] { return now; });
     server.set_code_guess_limit(5);
     CHECK(server.start(0));
     Peer host(server), player(server);
@@ -647,6 +652,9 @@ void test_code_guesses() {
     CHECK(player.ask(register3("QUIET", "psychonauts")) == "PSYRELAY1|RATE_LIMIT");
     while (!host.receive().empty()) {}
     CHECK(join("OPEN").empty());
+    // Advancing into the next minute resets the per-address guess count.
+    now += std::chrono::seconds(60);
+    CHECK(join("NONE-4") == "PSYRELAY1|NOTFOUND|NONE-4");
 }
 
 void test_host_ping() {
@@ -980,6 +988,8 @@ void test_content_filter_hardening() {
 
 void test_lookup3_and_per_game_branding() {
     RelayServer server;
+    SteadyTime now{std::chrono::seconds(120)};
+    server.set_limit_clock([&] { return now; });
     set_games(server, "psychonauts, dcote");
     server.set_code_guess_limit(5); // 3 room registrations on 127.0.0.1 + 2 missing-code lookups
     server.set_server_label("Global Relay");
@@ -1030,6 +1040,9 @@ void test_lookup3_and_per_game_branding() {
     CHECK(lookup(client, "psychonauts", "MISS-3") == "PSYRELAY1|RATE_LIMIT");
     // Public rooms remain lookupable even after exhausting the unlisted/missing guess budget.
     CHECK(lookup(client, "psychonauts", "CAMP-1") == camp);
+    // Advancing into the next minute resets the guess budget.
+    now += std::chrono::seconds(60);
+    CHECK(lookup(client, "psychonauts", "MISS-3") == "PSYRELAY1|NOTFOUND|MISS-3");
 }
 
 void test_http_status_and_metrics() {

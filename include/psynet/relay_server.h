@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <sstream>
@@ -179,6 +180,8 @@ public:
     }
     // Different room codes that one address may try or register in a minute.
     void set_code_guess_limit(std::size_t max_per_min) { max_code_guesses_ = std::max<std::size_t>(1, max_per_min); }
+    // Overrides the clock used by per-address rate limits (for deterministic tests).
+    void set_limit_clock(std::function<SteadyTime()> clock) { limit_clock_ = std::move(clock); }
     void set_relay_rate_limit(std::size_t max_per_sec) {
         max_relay_per_sec_ = std::max<std::size_t>(1, max_per_sec);
     }
@@ -652,7 +655,7 @@ private:
         // The container's own health check always gets an answer. Nobody else can receive at this address.
         const bool capped = kind != Answer::Info || to.ip != "127.0.0.1";
         if (capped && cost > limits[pool] - budget.bytes) return;
-        auto& use = reply_counts_.at(to.ip, now);
+        auto& use = reply_counts_.at(to.ip, limit_now());
         if (cost + use.amount > kMaxReplyBytesPerIp) return;
         use.amount += static_cast<std::uint32_t>(cost);
         if (capped) budget.bytes += cost;
@@ -736,7 +739,7 @@ private:
     // Counts another room code that this address tried or registered. Repeating the last one is free,
     // so waiting for a friend's room costs nothing.
     bool count_code(const Endpoint& from, const std::string& code) {
-        auto& use = code_counts_.at(from.ip, std::chrono::steady_clock::now());
+        auto& use = code_counts_.at(from.ip, limit_now());
         const auto id = static_cast<std::uint32_t>(id_key_(code)) | 1u;
         if (use.last != id) {
             use.last = id;
@@ -1344,7 +1347,7 @@ private:
         }
         const std::size_t cost = reply.size() + 28; // with the IPv4 and UDP headers
         if (cost > kMenuBytesPerSec - std::min(menu_window_bytes_, kMenuBytesPerSec)) return;
-        auto& use = reply_counts_.at(from.ip, now);
+        auto& use = reply_counts_.at(from.ip, limit_now());
         if (cost + use.amount > kMaxReplyBytesPerIp) return;
         use.amount += static_cast<std::uint32_t>(cost);
         menu_window_bytes_ += cost;
@@ -1447,7 +1450,7 @@ private:
     }
 
     bool check_control_rate_limit(const Endpoint& from) {
-        auto& use = control_counts_.at(from.ip, std::chrono::steady_clock::now());
+        auto& use = control_counts_.at(from.ip, limit_now());
         if (++use.amount <= max_control_per_sec_) return true;
         ++rate_limited_drops_;
         if (!use.warned) {
@@ -1458,7 +1461,7 @@ private:
     }
 
     bool check_relay_rate_limit(const Endpoint& from) {
-        if (++relay_counts_.at(from.ip, std::chrono::steady_clock::now()).amount <= max_relay_per_sec_) return true;
+        if (++relay_counts_.at(from.ip, limit_now()).amount <= max_relay_per_sec_) return true;
         ++relay_rate_limited_drops_;
         return false;
     }
@@ -1549,7 +1552,12 @@ private:
         }
     }
 
+    SteadyTime limit_now() const {
+        return limit_clock_ ? limit_clock_() : std::chrono::steady_clock::now();
+    }
+
     UdpTransport transport_;
+    std::function<SteadyTime()> limit_clock_;
     std::unordered_map<std::string, MenuPlayer> menu_; // by address and port
     std::uint64_t menu_joins_ = 0;
     std::chrono::steady_clock::time_point menu_window_{};
