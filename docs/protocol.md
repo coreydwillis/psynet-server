@@ -102,7 +102,7 @@ client  PSYRELAY1|MENU|<game>|<version>|<name>|<state>|<token>
 server  PSYRELAY1|MENU[|<id>|<name>|<state>]...
 ```
 
-Only the first message needs the token. Each later one is answered with up to 6 others: the newest ones with the same game and `version`. `id` stays the same while that player is there.
+Only the first message needs the token. Each later one is answered with up to 8 others, or 6 from servers up to version 2.6: the newest ones with the same game and `version`. The newest is first, so a game that shows fewer can take the first ones. `id` stays the same while that player is there. An answer always fits in one packet.
 
 `state` is up to the game, such as a character and a position: up to 96 of `A-Z`, `a-z`, `0-9` and `,.-_:`. Leave it empty to see others without being shown. Names the filter refuses aren't shown.
 

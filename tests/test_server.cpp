@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -707,6 +708,58 @@ void test_menu_players() {
     CHECK(server.menu_player_count() == RelayServer::kMaxMenuPlayersPerIp);
 }
 
+// Twelve players from their own addresses, with the longest names and states there can be
+void test_menu_crowd() {
+#ifdef __linux__ // only Linux has all of 127.0.0.0/8 to send from
+    RelayServer server;
+    server.set_control_rate_limit(100000);
+    CHECK(server.start(0));
+    constexpr int kPlayers = 12;
+    const auto name = [](int i) { return std::string(30, 'N') + std::to_string(10 + i); };
+    const auto state = [](int i) { return std::string(94, 's') + std::to_string(10 + i); };
+    std::vector<int> sockets;
+    const auto ask = [&](int i, const std::string& text) {
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        to.sin_port = htons(server.local_port());
+        CHECK(::sendto(sockets[i], text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to) > 0);
+        char buf[4096];
+        for (int tries = 0; tries < 200; ++tries) {
+            server.poll_once();
+            const auto n = ::recv(sockets[i], buf, sizeof buf, MSG_DONTWAIT);
+            if (n > 0) return std::string(buf, static_cast<std::size_t>(n));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return std::string();
+    };
+    const auto menu = [&](int i) { return "PSYRELAY1|MENU|psychonauts|7|" + name(i) + "|" + state(i); };
+    for (int i = 0; i < kPlayers; ++i) {
+        sockets.push_back(::socket(AF_INET, SOCK_DGRAM, 0));
+        sockaddr_in from{};
+        from.sin_family = AF_INET;
+        from.sin_addr.s_addr = htonl(0x7f020001u + static_cast<unsigned>(i));
+        CHECK(::bind(sockets[i], reinterpret_cast<sockaddr*>(&from), sizeof from) == 0);
+        const std::string challenge = ask(i, menu(i));
+        CHECK(challenge.starts_with(kChallenge));
+        CHECK(ask(i, menu(i) + "|" + challenge.substr(kChallenge.size())).starts_with("PSYRELAY1|MENU"));
+    }
+    CHECK(server.menu_player_count() == kPlayers);
+    std::this_thread::sleep_for(std::chrono::milliseconds(110));
+    const std::string seen = ask(0, menu(0));
+    // The 8 newest, the newest first: a game that shows 6 takes the first 6, the same ones as before
+    std::size_t at = 0;
+    for (int i = kPlayers - 1; i >= kPlayers - 8; --i) {
+        const auto next = seen.find("|" + name(i) + "|" + state(i), at);
+        CHECK(next != std::string::npos);
+        at = next + 1;
+    }
+    CHECK(RelayServer::kMenuPlayersShown == 8 && std::count(seen.begin(), seen.end(), '|') == 1 + 3 * 8);
+    CHECK(seen.size() + 28 <= 1200); // one packet on any connection, and games drop answers over 2048
+    for (const int s : sockets) ::close(s);
+#endif
+}
+
 void test_security_and_connectivity_hardening() {
     // IPv4 canonicalization rejects non-canonical/invalid strings and trims whitespace.
     CHECK(UdpTransport::canonicalize_ipv4("127.0.0.1") == "127.0.0.1");
@@ -1091,6 +1144,7 @@ int main() {
     test_code_guesses();
     test_host_ping();
     test_menu_players();
+    test_menu_crowd();
     test_security_and_connectivity_hardening();
     test_content_filter_hardening();
     test_lookup3_and_per_game_branding();
