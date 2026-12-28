@@ -113,9 +113,9 @@ public:
     static constexpr std::size_t kMaxListResults = 64;
     static constexpr std::size_t kMaxMenuPlayers = 256;
     static constexpr std::size_t kMaxMenuPlayersPerIp = 4;
-    static constexpr std::size_t kMenuPlayersShown = 6;
+    static constexpr std::size_t kMenuPlayersShown = 8;
     static constexpr std::size_t kMaxMenuState = 96;
-    static constexpr std::size_t kMenuBytesPerSec = 96 * 1024; // apart from the directory's own budget
+    static constexpr std::size_t kMenuBytesPerSec = 128 * 1024; // apart from the directory's own budget
     static constexpr std::size_t kDefaultControlRatePerSec = 40;
     static constexpr std::size_t kDefaultRelayRatePerSec = 400;
     static constexpr std::size_t kMaxControlPacketBytes = 512;
