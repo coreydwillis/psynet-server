@@ -46,6 +46,7 @@ The server refuses games that aren't listed, and won't start if the list has a m
 - [Run and moderate a server](docs/admin-guide.md): updates, bans, blocked names, all settings, and moving from psycoopdx's `deploy` folder
 - [Your own game or version](CONTRIBUTING.md): copying a game, adding one, and a server for it
 - [Protocol](docs/protocol.md): how a game registers, lists and joins rooms
+- [Optional Brain Tumbler statistics service](docs/brain-stats.md): setup and privacy considerations
 - [Security](SECURITY.md): what the server protects, and what it doesn't
 
 ## Build Without Docker
