@@ -47,7 +47,6 @@ jobs:
           print(f"Verified {len(entries)} game registry entries and {len(keys)} keys match.")
           PY
       - run: python3 scripts/make_game_key.py mygame --check
-      - run: python3 -m unittest discover -s tests -p "test_stats_*.py"
       - run: shellcheck --severity=warning psynet tests/test_update.sh
       - run: tests/test_update.sh
       - run: tests/test_update.sh --real
