@@ -35,9 +35,20 @@ jobs:
 
           reg = json.loads(Path("games.json").read_text(encoding="utf-8"))
           hdr = Path("include/psynet/game_registry.h").read_text(encoding="utf-8")
-          entries = re.findall(r'\{"([^"]+)",\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*"([^"]+)"\}', hdr)
+          entries = re.findall(
+              r'\{"([^"]+)",\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*"([^"]+)",\s*"([^"]*)",\s*"([^"]*)"\}',
+              hdr,
+          )
           expected = [
-              (g["id"], g["name"], str(g["min_protocol_version"]), str(g["current_protocol_version"]), g["project_url"])
+              (
+                  g["id"],
+                  g["name"],
+                  str(g["min_protocol_version"]),
+                  str(g["current_protocol_version"]),
+                  g["project_url"],
+                  g.get("level_pattern", ""),
+                  g.get("mode_pattern", ""),
+              )
               for g in reg["games"]
           ]
           assert entries == expected, f"games.json != game_registry.h:\n{expected}\nvs\n{entries}"
