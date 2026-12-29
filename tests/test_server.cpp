@@ -75,9 +75,9 @@ struct Peer {
     }
 };
 
-std::string register3(const std::string& code, const std::string& game, const std::string& version = "7",
+std::string register3(const std::string& code, const std::string& game, const std::string& version = "12",
                       const std::string& is_public = "1") {
-    return "PSYRELAY1|REGISTER3|" + code + "|1|8|coop|01_HOUSE|Jack|" + is_public + "|0|My room|" + game + "|" + version;
+    return "PSYRELAY1|REGISTER3|" + code + "|1|8|coop|CAMA|Jack|" + is_public + "|0|My room|" + game + "|" + version;
 }
 std::string registered(const std::string& code) { return "PSYRELAY1|REGISTERED|" + code + "|127.0.0.1|"; }
 
@@ -116,13 +116,13 @@ void test_rooms_stay_in_their_game() {
     CHECK(camp_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
     CHECK(psy_host.ask(register3("CAMP-2", "psychonauts", "12")).starts_with(registered("CAMP-2")));
     CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
-    CHECK(hidden_host.ask(register3("INNS-2", "dcote", "7", "0")).starts_with(registered("INNS-2")));
+    CHECK(hidden_host.ask(register3("INNS-2", "dcote", "12", "0")).starts_with(registered("INNS-2")));
 
     auto rooms = browser.list("PSYRELAY1|LIST3|psychonauts");
-    CHECK(rooms.size() == 2 && rooms["CAMP-1"].ends_with("|My room|7") && rooms["CAMP-2"].ends_with("|12"));
+    CHECK(rooms.size() == 2 && rooms["CAMP-1"].ends_with("|My room|12") && rooms["CAMP-2"].ends_with("|12"));
     rooms = browser.list("PSYRELAY1|LIST3|dcote");
     CHECK(rooms.size() == 1);
-    CHECK(rooms["INNS-1"] == "PSYRELAY1|LOBBY|INNS-1|0.0.0.0|27777|1|8|coop|01_HOUSE|Jack|0|My room|7");
+    CHECK(rooms["INNS-1"] == "PSYRELAY1|LOBBY|INNS-1|0.0.0.0|27777|1|8|coop|CAMA|Jack|0|My room|12");
 
     CHECK(browser.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|PONG|2|2");
     CHECK(browser.ask("PSYRELAY1|PING|dcote") == "PSYRELAY1|PONG|1|2");
@@ -137,7 +137,7 @@ void test_rooms_stay_in_their_game() {
     CHECK(camp_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
 
     const std::string json = server.build_status_json();
-    CHECK(has(json, "\"game\": \"dcote\", \"version\": 7"));
+    CHECK(has(json, "\"game\": \"dcote\", \"version\": 12"));
     CHECK(has(json, "{\"id\": \"dcote\", \"name\": \"Call of Cthulhu: Dark Corners of the Earth\", \"public_rooms\": 1, \"total_rooms\": 2, \"max_rooms\": 128, \"official_only\": false}"));
     CHECK(!has(json, "INNS-2"));
     CHECK(find_known_game("psychonauts") != nullptr && game_display_name("psychonauts") == "Psychonauts");
@@ -442,9 +442,9 @@ void test_bad_input() {
     CHECK(peer.ask(register3("R-1", "")) == "PSYRELAY1|INVALID_ROOM|R-1");
     CHECK(peer.ask(register3("R-1", "dcote") + "|extra") == "PSYRELAY1|INVALID_NAME|R-1");
     CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|9|8|coop|A|Jack|1|0|Room|dcote|1") == "PSYRELAY1|INVALID_ROOM|R-1");
-    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
-    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|steam_support|A|Jack|1|0|Room|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
-    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|steam-support|Jack|1|0|Room|dcote|1") == "PSYRELAY1|BLOCKED_NAME|R-1");
+    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|dcote|12") == "PSYRELAY1|BLOCKED_NAME|R-1");
+    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|steam_support|A|Jack|1|0|Room|dcote|12") == "PSYRELAY1|BLOCKED_NAME|R-1");
+    CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|steam-support|Jack|1|0|Room|dcote|12") == "PSYRELAY1|BLOCKED_NAME|R-1");
     // Commands from before rooms had a game are gone, so old clients get no answer.
     for (const char* ignored : {"PSYRELAY1|REGISTER|R-1|1|16|coop|CAMA|Raz", "PSYRELAY1|LIST", "PSYRELAY1|LIST2",
                                 "PSYRELAY1|REGISTER2|R-1|1|16|coop|CAMA|Raz|1|0|My camp", "PSYRELAY1|JOIN|R-1",
@@ -665,11 +665,11 @@ void test_host_ping() {
     const auto row = [&] { return browser.list("PSYRELAY1|LIST3|psychonauts")["CAMP-1"]; };
     for (const char* bad : {"0", "-4", "5001", "12x", ""}) CHECK(host.ask(std::string("PSYRELAY1|HOST_PING|CAMP-1|") + bad).empty());
     CHECK(other.ask("PSYRELAY1|HOST_PING|CAMP-1|42").empty()); // only the host can say
-    CHECK(row().ends_with("|My room|7"));
+    CHECK(row().ends_with("|My room|12"));
     CHECK(host.ask("PSYRELAY1|HOST_PING|CAMP-1|42").empty());
-    CHECK(row().ends_with("|My room|7|42"));
+    CHECK(row().ends_with("|My room|12|42"));
     CHECK(host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1"))); // kept by a refresh
-    CHECK(row().ends_with("|My room|7|42"));
+    CHECK(row().ends_with("|My room|12|42"));
 }
 
 void test_menu_players() {
@@ -782,13 +782,13 @@ void test_security_and_connectivity_hardening() {
         server.load_blocklist_text("custombad");
         CHECK(server.start(0));
         Peer peer(server);
-        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|psychonauts|1") ==
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|psychonauts|5") ==
               "PSYRELAY1|BLOCKED_NAME|R-1");
         // "custombad" with UTF-8 combining acute accent (U+0301 = \xCC\x81) after 'c'
-        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-2|1|8|coop|A|Jack|1|0|c\xCC\x81ustombad|psychonauts|1") ==
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-2|1|8|coop|A|Jack|1|0|c\xCC\x81ustombad|psychonauts|5") ==
               "PSYRELAY1|BLOCKED_NAME|R-2");
         // U+1CD0 (Vedic Tone Karshana, category Mn, UTF-8 \xE1\xB3\x90) inside a multi-word name
-        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-3|1|8|coop|A|Jack|1|0|hello c\xE1\xB3\x90ustombad|psychonauts|1") ==
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-3|1|8|coop|A|Jack|1|0|hello c\xE1\xB3\x90ustombad|psychonauts|5") ==
               "PSYRELAY1|BLOCKED_NAME|R-3");
     }
 
@@ -1008,7 +1008,7 @@ void test_lookup3_and_per_game_branding() {
 
     // Register public psychonauts room, public dcote room, and unlisted psychonauts room.
     CHECK(host.ask(register3("CAMP-1", "psychonauts", "12")).starts_with(registered("CAMP-1")));
-    CHECK(dcote_host.ask(register3("INNS-1", "dcote", "7")).starts_with(registered("INNS-1")));
+    CHECK(dcote_host.ask(register3("INNS-1", "dcote", "12")).starts_with(registered("INNS-1")));
     CHECK(hidden.ask(register3("PRIV-1", "psychonauts", "9", "0")).starts_with(registered("PRIV-1")));
     CHECK(host.ask("PSYRELAY1|HOST_PING|CAMP-1|37").empty());
 
@@ -1027,14 +1027,14 @@ void test_lookup3_and_per_game_branding() {
 
     // Public room lookup returns game, version, player count, password flag, details, and host ping (never host IP).
     const std::string camp = lookup(client, "psychonauts", "CAMP-1");
-    CHECK(camp == "PSYRELAY1|ROOM|CAMP-1|psychonauts|12|1|8|0|coop|01_HOUSE|Jack|My room|37");
+    CHECK(camp == "PSYRELAY1|ROOM|CAMP-1|psychonauts|12|1|8|0|coop|CAMA|Jack|My room|37");
     CHECK(!has(camp, "127.0.0.1"));
 
     // Cross-game invite code lookup reveals the room's actual game so the launcher can warn the player.
-    CHECK(lookup(client, "psychonauts", "INNS-1") == "PSYRELAY1|ROOM|INNS-1|dcote|7|1|8|0|coop|01_HOUSE|Jack|My room");
+    CHECK(lookup(client, "psychonauts", "INNS-1") == "PSYRELAY1|ROOM|INNS-1|dcote|12|1|8|0|coop|CAMA|Jack|My room");
 
     // Unlisted room lookup works with the exact code, and shares the anti-enumeration guess limit with missing rooms.
-    CHECK(lookup(client, "psychonauts", "PRIV-1") == "PSYRELAY1|ROOM|PRIV-1|psychonauts|9|1|8|0|coop|01_HOUSE|Jack|My room");
+    CHECK(lookup(client, "psychonauts", "PRIV-1") == "PSYRELAY1|ROOM|PRIV-1|psychonauts|9|1|8|0|coop|CAMA|Jack|My room");
     CHECK(lookup(client, "psychonauts", "MISS-1") == "PSYRELAY1|NOTFOUND|MISS-1");
     CHECK(lookup(client, "psychonauts", "MISS-2") == "PSYRELAY1|NOTFOUND|MISS-2");
     CHECK(lookup(client, "psychonauts", "MISS-3") == "PSYRELAY1|RATE_LIMIT");
@@ -1052,8 +1052,8 @@ void test_http_status_and_metrics() {
     CHECK(server.start(0));
 
     Peer host(server), client(server), extra(server);
-    CHECK(host.ask(register3("MET-1", "dcote", "7")).starts_with(registered("MET-1")));
-    CHECK(extra.ask(register3("MET-2", "dcote", "7")) == "PSYRELAY1|FULL"); // triggers full_table_drops_
+    CHECK(host.ask(register3("MET-1", "dcote", "12")).starts_with(registered("MET-1")));
+    CHECK(extra.ask(register3("MET-2", "dcote", "12")) == "PSYRELAY1|FULL"); // triggers full_table_drops_
     const std::string route = std::string("\x05") + "MET-1" + std::string(16, 'm');
     client.send("PSY2Q" + route);
     CHECK(host.receive().starts_with(std::string("PSY2Q\x05") + "MET-1"));
@@ -1136,6 +1136,58 @@ void test_http_status_and_metrics() {
     http.stop();
 }
 
+void test_security_checks_49() {
+    // Pattern validator unit checks
+    CHECK(is_valid_level_for_game("psychonauts", "CU"));
+    CHECK(is_valid_level_for_game("psychonauts", "CAMA"));
+    CHECK(is_valid_level_for_game("psychonauts", "MMI1"));
+    CHECK(is_valid_level_for_game("psychonauts", "CAMA_NIGHT"));
+    CHECK(!is_valid_level_for_game("psychonauts", "01_HOUSE"));
+    CHECK(!is_valid_level_for_game("psychonauts", "cama"));
+    CHECK(!is_valid_level_for_game("psychonauts", "DE_DUST2"));
+    CHECK(!is_valid_level_for_game("psychonauts", "CAMA_TOOLONGSUFFIX"));
+    CHECK(is_valid_level_for_game("dcote", "01_HOUSE")); // no strict level pattern set for dcote
+    CHECK(is_valid_mode_for_game("psychonauts", "coop"));
+    CHECK(is_valid_mode_for_game("psychonauts", "custom_mod-2"));
+    CHECK(!is_valid_mode_for_game("psychonauts", ""));
+    CHECK(!is_valid_mode_for_game("psychonauts", "bad mode!"));
+
+    RelayServer server;
+    set_games(server, "psychonauts, dcote");
+    CHECK(server.start(0));
+    Peer host(server), host2(server), old_peer(server), browser(server);
+
+    // 1. close-room evicts active room, blocks re-registration, and reopen-room allows it again.
+    CHECK(host.ask(register3("BAD-1", "psychonauts", "11")).starts_with(registered("BAD-1")));
+    CHECK(server.active_room_count() == 1);
+    server.load_closed_rooms_text("# comment\nBAD-1 # griefing (2026-12-29)\n");
+    CHECK(server.closed_room_count() == 1);
+    CHECK(server.active_room_count() == 0);
+    CHECK(host.ask(register3("BAD-1", "psychonauts", "11")) == "PSYRELAY1|ROOM_CLOSED|BAD-1");
+    CHECK(server.active_room_count() == 0);
+    server.reopen_room("BAD-1");
+    CHECK(host.ask(register3("BAD-1", "psychonauts", "11")).starts_with(registered("BAD-1")));
+
+    // 2. min_protocol_version refused with UPDATE_REQUIRED on REGISTER3 and MENU; newer versions still allowed.
+    CHECK(old_peer.ask(register3("OLD-1", "psychonauts", "4")) == "PSYRELAY1|UPDATE_REQUIRED|psychonauts|5");
+    CHECK(old_peer.ask(register3("OLD-2", "dcote", "11")) == "PSYRELAY1|UPDATE_REQUIRED|dcote|12");
+    CHECK(old_peer.ask("PSYRELAY1|MENU|psychonauts|4|OldRaz|raz,1,2,3") == "PSYRELAY1|UPDATE_REQUIRED|psychonauts|5");
+    CHECK(old_peer.ask("PSYRELAY1|MENU|dcote|11|OldJack|jack,1,2,3") == "PSYRELAY1|UPDATE_REQUIRED|dcote|12");
+    CHECK(old_peer.ask(register3("NEW-1", "psychonauts", "99")).starts_with(registered("NEW-1")));
+
+    // 3. Level/mode checks: unknown Psychonauts level stays joinable by code but is hidden from LIST3;
+    //    custom mod modes on valid Psychonauts levels stay publicly listed.
+    CHECK(host2.ask("PSYRELAY1|REGISTER3|MOD-1|1|8|tag_blitz|MCTC|Raz|1|0|Mod Room|psychonauts|11")
+              .starts_with(registered("MOD-1")));
+    CHECK(old_peer.ask("PSYRELAY1|REGISTER3|FOR-1|1|8|coop|01_HOUSE|Other|1|0|Foreign|psychonauts|11")
+              .starts_with(registered("FOR-1")));
+    const auto listed = browser.list("PSYRELAY1|LIST3|psychonauts");
+    CHECK(listed.count("MOD-1") == 1);
+    CHECK(listed.count("BAD-1") == 1);
+    CHECK(listed.count("NEW-1") == 1);
+    CHECK(listed.count("FOR-1") == 0);
+}
+
 } // namespace
 
 int main() {
@@ -1162,5 +1214,6 @@ int main() {
     test_content_filter_hardening();
     test_lookup3_and_per_game_branding();
     test_http_status_and_metrics();
+    test_security_checks_49();
     std::cout << "All server tests passed\n";
 }

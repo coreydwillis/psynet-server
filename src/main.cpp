@@ -6,6 +6,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <exception>
 #include <iostream>
@@ -66,6 +67,7 @@ int main(int argc, char** argv) {
     std::string blocklist_path;
     bool private_only = false;
     std::string banlist_path;
+    std::string closed_rooms_path;
     std::string server_name;
     std::string motd;
     std::string games;
@@ -132,6 +134,8 @@ int main(int argc, char** argv) {
                 blocklist_path = v;
             } else if (k == "banlist") {
                 banlist_path = v;
+            } else if (k == "closed_rooms") {
+                closed_rooms_path = v;
             } else if (k == "max_rooms") {
                 if (!parse_uint_range<std::size_t>(v, 1, 1024, max_rooms)) {
                     std::cerr << "[psynet] Invalid max_rooms in config: '" << v << "' (expected 1..1024)\n";
@@ -195,6 +199,7 @@ int main(int argc, char** argv) {
     if (const char* v = setting("STATUS_JSON")) status_json_path = v;
     if (const char* v = setting("BLOCKLIST")) blocklist_path = v;
     if (const char* v = setting("BANLIST")) banlist_path = v;
+    if (const char* v = setting("CLOSED_ROOMS")) closed_rooms_path = v;
     if (const char* v = setting("RELAY_ROOM_KBPS")) {
         if (!parse_uint_range<std::size_t>(v, 4, 1048576, relay_room_kbps)) {
             std::cerr << "[psynet] Invalid PSYNET_RELAY_ROOM_KBPS: '" << v << "' (expected 4..1048576)\n";
@@ -290,6 +295,10 @@ int main(int argc, char** argv) {
             const char* v = need_value();
             if (!v) return 1;
             banlist_path = v;
+        } else if (arg == "--closed-rooms") {
+            const char* v = need_value();
+            if (!v) return 1;
+            closed_rooms_path = v;
         } else if (arg == "--http-port") {
             const char* v = need_value();
             if (!v || !parse_uint_range<std::uint16_t>(v, 0, 65535, http_port)) {
@@ -316,6 +325,7 @@ int main(int argc, char** argv) {
                       << "                     [--relay-rate-limit 400] [--private-only]\n"
                       << "                     [--blocklist /path/wordlist.txt]\n"
                       << "                     [--banlist /path/banned-ips.txt]\n"
+                      << "                     [--closed-rooms /path/closed-rooms.txt]\n"
                       << "                     [--config /etc/psynet.ini]\n"
                       << "                     [--health-check 127.0.0.1:27779]\n";
             return 0;
@@ -448,6 +458,19 @@ int main(int argc, char** argv) {
             }
         } else {
             std::cout << "[psynet] Watching IP banlist path " << banlist_path
+                      << " (file missing or not readable yet; will hot-reload when it is)\n";
+        }
+    }
+    if (closed_rooms_path.empty() && !banlist_path.empty()) {
+        const auto parent = std::filesystem::path(banlist_path).parent_path();
+        closed_rooms_path = (parent.empty() ? std::filesystem::path("closed-rooms.txt") : parent / "closed-rooms.txt").string();
+    }
+    if (!closed_rooms_path.empty()) {
+        if (server.load_closed_rooms_file(closed_rooms_path)) {
+            std::cout << "[psynet] Loaded " << server.closed_room_count()
+                      << " closed-room entries from " << closed_rooms_path << "\n";
+        } else {
+            std::cout << "[psynet] Watching closed rooms path " << closed_rooms_path
                       << " (file missing or not readable yet; will hot-reload when it is)\n";
         }
     }

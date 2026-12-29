@@ -129,6 +129,7 @@ public:
     static constexpr std::size_t kMaxBanlistEntries = 20000;
     static constexpr std::size_t kMaxBannedRanges = 1000; // checked one by one for every message
     static constexpr std::size_t kMaxBanlistFileBytes = 512 * 1024;
+    static constexpr std::size_t kMaxClosedRooms = 4096;
 
     bool start(std::uint16_t port = kDefaultPort) {
         started_at_ = std::chrono::steady_clock::now();
@@ -382,6 +383,67 @@ public:
     std::size_t banned_ip_count() const { return banned_ips_.size() + banned_ranges_.size(); }
     std::size_t skipped_ban_count() const { return skipped_bans_; }
 
+    bool load_closed_rooms_file(const std::string& path) {
+        closed_rooms_path_ = path;
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(path, ec);
+        std::error_code ec_sz;
+        const auto fsize = std::filesystem::file_size(path, ec_sz);
+        if (!ec) {
+            closed_rooms_mtime_ = mtime;
+            closed_rooms_file_size_ = ec_sz ? 0 : fsize;
+            closed_rooms_has_mtime_ = true;
+        } else {
+            closed_rooms_has_mtime_ = false;
+        }
+        std::string text;
+        if (!read_bounded_file(path, kMaxBanlistFileBytes, text)) {
+            closed_rooms_has_mtime_ = false;
+            return false;
+        }
+        load_closed_rooms_text(text);
+        return true;
+    }
+
+    // One room code per line, with an optional note after #.
+    void load_closed_rooms_text(const std::string& text) {
+        closed_rooms_.clear();
+        std::size_t pos = 0;
+        while (pos < text.size() && closed_rooms_.size() < kMaxClosedRooms) {
+            const std::size_t nl = text.find('\n', pos);
+            std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+            const std::size_t hash = line.find('#');
+            if (hash != std::string::npos) line = line.substr(0, hash);
+            const std::size_t first = line.find_first_not_of(" \t\r\n");
+            if (first != std::string::npos) {
+                const std::size_t last = line.find_last_not_of(" \t\r\n");
+                std::string entry = line.substr(first, last - first + 1);
+                const std::size_t sp = entry.find_first_of(" \t");
+                if (sp != std::string::npos) entry = entry.substr(0, sp);
+                if (is_valid_room_code(entry)) closed_rooms_.insert(entry);
+            }
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        evict_closed_rooms();
+    }
+
+    void close_room(const std::string& code) {
+        if (!is_valid_room_code(code) || closed_rooms_.size() >= kMaxClosedRooms) return;
+        closed_rooms_.insert(code);
+        evict_closed_rooms();
+    }
+
+    void reopen_room(const std::string& code) {
+        closed_rooms_.erase(code);
+    }
+
+    bool is_room_closed(std::string_view code) const {
+        return closed_rooms_.contains(std::string(code));
+    }
+
+    std::size_t closed_room_count() const { return closed_rooms_.size(); }
+
     // Builds an RFC 8259 JSON status snapshot for web dashboards & Discord bots (#68).
     std::string build_status_json() const {
         std::size_t public_count = 0;
@@ -605,7 +667,10 @@ private:
     }
 
     bool may_list(const RelayRoom& room) const {
-        return room.wants_public && !private_only_ && (room.official || !official_only_.contains(room.game));
+        return room.wants_public && !private_only_ && !is_room_closed(room.room_code) &&
+               (room.official || !official_only_.contains(room.game)) &&
+               is_valid_level_for_game(room.game, room.host_level) &&
+               is_valid_mode_for_game(room.game, room.gamemode);
     }
 
     const GameRule* find_game(std::string_view id) const {
@@ -1035,6 +1100,15 @@ private:
                 send_text(transport_, dgram.from, "PSYRELAY1|UNSUPPORTED_GAME|" + game);
                 return;
             }
+            if (is_room_closed(code)) {
+                send_text(transport_, dgram.from, "PSYRELAY1|ROOM_CLOSED|" + code);
+                return;
+            }
+            if (const KnownGame* known = find_known_game(game); known && version < known->min_protocol_version) {
+                send_text(transport_, dgram.from,
+                          "PSYRELAY1|UPDATE_REQUIRED|" + game + "|" + std::to_string(known->min_protocol_version));
+                return;
+            }
             const std::string host_name = sanitize_field(parts[7], 32);
             const std::string server_name = sanitize_field(parts[10], 48);
 
@@ -1302,6 +1376,11 @@ private:
             send_text(transport_, from, "PSYRELAY1|UNSUPPORTED_GAME|" + parts[2]);
             return;
         }
+        if (const KnownGame* known = find_known_game(parts[2]); known && version < known->min_protocol_version) {
+            send_text(transport_, from,
+                      "PSYRELAY1|UPDATE_REQUIRED|" + parts[2] + "|" + std::to_string(known->min_protocol_version));
+            return;
+        }
         const auto now = std::chrono::steady_clock::now();
         auto it = menu_.find(key);
         if (it == menu_.end()) {
@@ -1431,6 +1510,13 @@ private:
         }
     }
 
+    void evict_closed_rooms() {
+        if (closed_rooms_.empty()) return;
+        std::erase_if(rooms_, [this](const auto& entry) {
+            return closed_rooms_.contains(entry.second.room_code);
+        });
+    }
+
     void evict_stale_rooms() {
         const auto now = std::chrono::steady_clock::now();
         std::erase_if(menu_, [now](const auto& entry) { return now - entry.second.last_seen > std::chrono::seconds(5); });
@@ -1472,7 +1558,7 @@ private:
     }
 
     void check_hot_reload() {
-        if (banlist_path_.empty() && blocklist_path_.empty()) return;
+        if (banlist_path_.empty() && blocklist_path_.empty() && closed_rooms_path_.empty()) return;
         const auto now = std::chrono::steady_clock::now();
         if (now - last_reload_check_ < std::chrono::seconds(5)) return;
         last_reload_check_ = now;
@@ -1550,6 +1636,42 @@ private:
                 std::cout.flush();
             }
         }
+
+        if (!closed_rooms_path_.empty()) {
+            std::error_code ec;
+            const auto mtime = std::filesystem::last_write_time(closed_rooms_path_, ec);
+            if (!ec) {
+                std::error_code ec_sz;
+                const auto fsize = std::filesystem::file_size(closed_rooms_path_, ec_sz);
+                const std::uintmax_t sz = ec_sz ? 0 : fsize;
+                if (!closed_rooms_has_mtime_ || mtime != closed_rooms_mtime_ || sz != closed_rooms_file_size_) {
+                    std::string text;
+                    if (!read_bounded_file(closed_rooms_path_, kMaxBanlistFileBytes, text)) {
+                        if (!closed_rooms_unreadable_) {
+                            std::cout << "[psynet] Can't use " << closed_rooms_path_
+                                      << ". It's larger than 512 KiB, or the server isn't allowed to read it (try chmod 644)" << std::endl;
+                        }
+                        closed_rooms_unreadable_ = true;
+                    } else {
+                        closed_rooms_unreadable_ = false;
+                        load_closed_rooms_text(text);
+                        closed_rooms_mtime_ = mtime;
+                        closed_rooms_file_size_ = sz;
+                        closed_rooms_has_mtime_ = true;
+                        std::cout << "[psynet] Hot-reloaded closed rooms (" << closed_rooms_.size()
+                                  << " entries) from " << closed_rooms_path_ << "\n";
+                        std::cout.flush();
+                    }
+                }
+            } else if (closed_rooms_has_mtime_ && ec == std::errc::no_such_file_or_directory) {
+                closed_rooms_.clear();
+                closed_rooms_file_size_ = 0;
+                closed_rooms_has_mtime_ = false;
+                closed_rooms_unreadable_ = false;
+                std::cout << "[psynet] Closed rooms file removed; cleared closed rooms (0 entries)\n";
+                std::cout.flush();
+            }
+        }
     }
 
     SteadyTime limit_now() const {
@@ -1588,6 +1710,12 @@ private:
     std::uintmax_t blocklist_file_size_ = 0;
     bool blocklist_has_mtime_ = false;
     bool blocklist_unreadable_ = false;
+    std::unordered_set<std::string> closed_rooms_;
+    std::string closed_rooms_path_;
+    std::filesystem::file_time_type closed_rooms_mtime_{};
+    std::uintmax_t closed_rooms_file_size_ = 0;
+    bool closed_rooms_has_mtime_ = false;
+    bool closed_rooms_unreadable_ = false;
     std::chrono::steady_clock::time_point last_reload_check_{std::chrono::steady_clock::now()};
     std::string server_label_;
     std::string motd_;
