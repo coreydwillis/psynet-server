@@ -401,15 +401,18 @@ public:
             closed_rooms_has_mtime_ = false;
             return false;
         }
-        load_closed_rooms_text(text);
+        if (!load_closed_rooms_text(text)) {
+            closed_rooms_has_mtime_ = false;
+            return false;
+        }
         return true;
     }
 
     // One room code per line, with an optional note after #.
-    // Parses into a temporary set so invalid edits don't silently drop active closures.
+    // Parses into a temporary set so malformed edits don't silently drop active closures.
+    // An empty or comment-only file clears closures so `reopen-room` on the last entry takes effect.
     bool load_closed_rooms_text(const std::string& text) {
         std::unordered_set<std::string> parsed;
-        bool saw_entry_line = false;
         std::size_t pos = 0;
         while (pos < text.size() && parsed.size() < kMaxClosedRooms) {
             const std::size_t nl = text.find('\n', pos);
@@ -418,18 +421,15 @@ public:
             if (hash != std::string::npos) line = line.substr(0, hash);
             const std::size_t first = line.find_first_not_of(" \t\r\n");
             if (first != std::string::npos) {
-                saw_entry_line = true;
                 const std::size_t last = line.find_last_not_of(" \t\r\n");
                 std::string entry = line.substr(first, last - first + 1);
                 const std::size_t sp = entry.find_first_of(" \t");
                 if (sp != std::string::npos) entry = entry.substr(0, sp);
-                if (is_valid_room_code(entry)) parsed.insert(entry);
+                if (!is_valid_room_code(entry)) return false;
+                parsed.insert(entry);
             }
             if (nl == std::string::npos) break;
             pos = nl + 1;
-        }
-        if (saw_entry_line && parsed.empty()) {
-            return false;
         }
         closed_rooms_ = std::move(parsed);
         evict_closed_rooms();
