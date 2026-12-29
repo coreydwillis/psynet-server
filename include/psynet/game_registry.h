@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <regex>
+#include <string>
 #include <string_view>
 
 namespace psynet {
@@ -72,30 +74,43 @@ inline bool is_loose_mode_token(std::string_view mode) {
     return true;
 }
 
-// Strict level code check matching games.json level_pattern (without std::regex overhead).
-inline bool is_valid_level_for_game(std::string_view game_id, std::string_view level) {
-    if (game_id == "psychonauts") {
-        // Matches ^[A-Z]{2}([A-Z0-9]{2}(_[A-Z0-9]{1,8})?)?$ (e.g. CU, CAMA, MMI1, CAMA_NIGHT).
-        if (level.size() == 2) {
-            return is_upper_ascii(level[0]) && is_upper_ascii(level[1]);
+inline bool matches_registry_pattern(std::string_view pattern, std::string_view value) {
+    if (pattern.empty()) return !value.empty();
+    if (pattern == "^[A-Z]{2}([A-Z0-9]{2}(_[A-Z0-9]{1,8})?)?$") {
+        // Fast path for Psychonauts level codes (e.g. CU, CAMA, MMI1, CAMA_NIGHT).
+        if (value.size() == 2) {
+            return is_upper_ascii(value[0]) && is_upper_ascii(value[1]);
         }
-        if (level.size() < 4 || !is_upper_ascii(level[0]) || !is_upper_ascii(level[1]) ||
-            !is_upper_alnum_ascii(level[2]) || !is_upper_alnum_ascii(level[3])) {
+        if (value.size() < 4 || !is_upper_ascii(value[0]) || !is_upper_ascii(value[1]) ||
+            !is_upper_alnum_ascii(value[2]) || !is_upper_alnum_ascii(value[3])) {
             return false;
         }
-        if (level.size() == 4) return true;
-        if (level[4] != '_' || level.size() < 6 || level.size() > 13) return false;
-        for (std::size_t i = 5; i < level.size(); ++i) {
-            if (!is_upper_alnum_ascii(level[i])) return false;
+        if (value.size() == 4) return true;
+        if (value[4] != '_' || value.size() < 6 || value.size() > 13) return false;
+        for (std::size_t i = 5; i < value.size(); ++i) {
+            if (!is_upper_alnum_ascii(value[i])) return false;
         }
         return true;
     }
-    return !level.empty();
+    if (pattern == "^[A-Za-z0-9_-]{1,24}$") {
+        return is_loose_mode_token(value);
+    }
+    const std::regex re(pattern.data(), pattern.size(), std::regex::ECMAScript);
+    return std::regex_match(value.begin(), value.end(), re);
 }
 
-// Loose mode check matching games.json mode_pattern so mods with custom modes continue to list.
-inline bool is_valid_mode_for_game(std::string_view /*game_id*/, std::string_view mode) {
-    return is_loose_mode_token(mode);
+// Strict level code check driven by KnownGame::level_pattern (mirrored from games.json).
+inline bool is_valid_level_for_game(std::string_view game_id, std::string_view level) {
+    const KnownGame* known = find_known_game(game_id);
+    if (!known || known->level_pattern.empty()) return !level.empty();
+    return matches_registry_pattern(known->level_pattern, level);
+}
+
+// Loose mode check driven by KnownGame::mode_pattern so mods with custom modes continue to list.
+inline bool is_valid_mode_for_game(std::string_view game_id, std::string_view mode) {
+    const KnownGame* known = find_known_game(game_id);
+    if (!known || known->mode_pattern.empty()) return is_loose_mode_token(mode);
+    return matches_registry_pattern(known->mode_pattern, mode);
 }
 
 } // namespace psynet

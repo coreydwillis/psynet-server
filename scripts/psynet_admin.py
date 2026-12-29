@@ -212,8 +212,8 @@ def parse_room_code_line(line: str) -> str:
 
 def cmd_close_room(admin_dir: Path, code_raw: str, reason_parts: list[str]) -> int:
     code = code_raw.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", code):
-        print(f"Error: '{code_raw}' is not a valid room code (1-24 ASCII letters, digits, '_' or '-').", file=sys.stderr)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code):
+        print(f"Error: '{code_raw}' is not a valid room code (1-32 ASCII letters, digits, '_' or '-').", file=sys.stderr)
         return 1
 
     admin_dir.mkdir(parents=True, exist_ok=True)
@@ -495,7 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_unblock.add_argument("word", nargs="+", help="Word or phrase to remove from blocked-names.txt")
 
     p_close = sub.add_parser("close-room", help="Close a room code and block it from re-registering")
-    p_close.add_argument("code", help="Room code to close (1-24 ASCII letters, digits, '_' or '-')")
+    p_close.add_argument("code", help="Room code to close (1-32 ASCII letters, digits, '_' or '-')")
     p_close.add_argument("reason", nargs="*", help="Optional reason comment")
 
     p_reopen = sub.add_parser("reopen-room", help="Remove a room code from closed-rooms.txt")
