@@ -7,6 +7,8 @@
       "min_protocol_version": 5,
       "current_protocol_version": 5,
       "project_url": "https://github.com/coreydwillis/brain-tumbler",
+      "level_pattern": "^[A-Z]{2}([A-Z0-9]{2}(_[A-Z0-9]{1,8})?)?$",
+      "mode_pattern": "^[A-Za-z0-9_-]{1,24}$",
       "release_keys": [{"number": 1, "public_key": "c6da3ff966c90bd334d68c3ade597d73d3025ef5043dffb0022871f4e2f04244"}]
     },
     {
@@ -14,7 +16,8 @@
       "name": "Call of Cthulhu: Dark Corners of the Earth",
       "min_protocol_version": 12,
       "current_protocol_version": 12,
-      "project_url": "https://github.com/coreydwillis/DCotE-Launcher"
+      "project_url": "https://github.com/coreydwillis/DCotE-Launcher",
+      "mode_pattern": "^[A-Za-z0-9_-]{1,24}$"
     }
   ]
 }

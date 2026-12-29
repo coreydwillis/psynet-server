@@ -43,6 +43,8 @@ A quarter of the rooms are kept for proven hosts. When the server or a game is f
 | `TAKEN\|<code>` | Another host, or another game, has this code |
 | `FULL` | The server or this game has no free rooms |
 | `UNSUPPORTED_GAME\|<game>` | The server doesn't accept this game |
+| `ROOM_CLOSED\|<code>` | The server admin closed this room code; it cannot re-register until reopened |
+| `UPDATE_REQUIRED\|<game>\|<min_version>` | The client's protocol version is below the game's `min_protocol_version` (also returned for `MENU`) |
 | `INVALID_NAME\|<code>` | A bad name or flag, or the wrong number of fields |
 | `INVALID_ROOM\|<code>` | A bad player count, mode, level, game or version |
 | `BLOCKED_NAME\|<code>` | The name filter refused the code, a name, the mode or the level |

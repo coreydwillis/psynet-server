@@ -92,10 +92,12 @@ python3 scripts/psynet_admin.py ban-ip 203.0.113.0/24 "same person, new address"
 python3 scripts/psynet_admin.py unban-ip 203.0.113.42
 python3 scripts/psynet_admin.py block-name badword
 python3 scripts/psynet_admin.py unblock-name badword
+python3 scripts/psynet_admin.py close-room ABCD "spam"
+python3 scripts/psynet_admin.py reopen-room ABCD
 python3 scripts/psynet_admin.py list
 ```
 
-You can also edit `admin/banned-ips.txt` and `admin/blocked-names.txt`, one entry per line. The server must be able to read them, so keep them at mode 644. Anything after `#` in the ban list is a note. The ban list takes IPv4 addresses and ranges from `/8` to `/32`, up to 20,000 addresses and 1,000 ranges. The log says how many lines it skipped, and says so if it can't use the file. A ban also closes the rooms and connections that address has open. The blocked names add to a built-in list. Git ignores both files, since they can hold player addresses.
+You can also edit `admin/banned-ips.txt`, `admin/blocked-names.txt`, and `admin/closed-rooms.txt`, one entry per line. When `--banlist` is set without `--closed-rooms` (or `PSYNET_CLOSED_ROOMS`), the server watches `closed-rooms.txt` in the same directory. The server must be able to read them, so keep them at mode 644. Anything after `#` in the ban list and closed-rooms list is a note. The ban list takes IPv4 addresses and ranges from `/8` to `/32`, up to 20,000 addresses and 1,000 ranges. The log says how many lines it skipped, and says so if it can't use the file. A ban also closes the rooms and connections that address has open. Closing a room removes it immediately and blocks that code from re-registering until it is reopened. The blocked names add to a built-in list. Git ignores these files, since they can hold player addresses.
 
 ## List Only Official Releases
 

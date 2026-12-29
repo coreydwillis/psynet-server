@@ -203,9 +203,59 @@ def cmd_unblock_name(admin_dir: Path, word_parts: list[str]) -> int:
     return 0
 
 
+def parse_room_code_line(line: str) -> str:
+    body = line.split("#", 1)[0].strip()
+    if not body:
+        return ""
+    return body.split()[0]
+
+
+def cmd_close_room(admin_dir: Path, code_raw: str, reason_parts: list[str]) -> int:
+    code = code_raw.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code):
+        print(f"Error: '{code_raw}' is not a valid room code (1-32 ASCII letters, digits, '_' or '-').", file=sys.stderr)
+        return 1
+
+    admin_dir.mkdir(parents=True, exist_ok=True)
+    closed_file = admin_dir / "closed-rooms.txt"
+    existing = read_lines(closed_file)
+    for line in existing:
+        if parse_room_code_line(line) == code:
+            print(f"Room {code} is already in {closed_file}.")
+            return 0
+
+    reason = " ".join(" ".join(reason_parts).split())[:160]
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    entry = f"{code} # {reason} ({stamp})" if reason else f"{code} # closed {stamp}"
+
+    write_policy(closed_file, [*existing, entry])
+    print(f"Closed room {code} in {closed_file} (relay hot-reloads within 5 seconds).")
+    return 0
+
+
+def cmd_reopen_room(admin_dir: Path, code_raw: str) -> int:
+    code = code_raw.strip()
+    closed_file = admin_dir / "closed-rooms.txt"
+    if not closed_file.exists():
+        print(f"No closed-rooms file found at {closed_file}.")
+        return 0
+
+    existing = read_lines(closed_file)
+    kept = [line for line in existing if parse_room_code_line(line) != code]
+    removed = len(existing) - len(kept)
+    if removed == 0:
+        print(f"Room {code} was not found in {closed_file}.")
+        return 0
+
+    write_policy(closed_file, kept)
+    print(f"Reopened room {code} in {closed_file} ({removed} entry removed; relay hot-reloads within 5 seconds).")
+    return 0
+
+
 def cmd_list(admin_dir: Path) -> int:
     ban_file = admin_dir / "banned-ips.txt"
     block_file = admin_dir / "blocked-names.txt"
+    closed_file = admin_dir / "closed-rooms.txt"
 
     bans = [line.strip() for line in read_lines(ban_file) if parse_ip_line(line)]
     blocks = [
@@ -213,6 +263,7 @@ def cmd_list(admin_dir: Path) -> int:
         for line in read_lines(block_file)
         if line.strip() and not line.lstrip().startswith("#")
     ]
+    closed = [line.strip() for line in read_lines(closed_file) if parse_room_code_line(line)]
 
     print(f"Banned IPs ({len(bans)}) [{ban_file}]:")
     if bans:
@@ -225,6 +276,14 @@ def cmd_list(admin_dir: Path) -> int:
     print(f"Blocked Names ({len(blocks)}) [{block_file}]:")
     if blocks:
         for entry in blocks:
+            print(f"  - {entry}")
+    else:
+        print("  (none)")
+
+    print()
+    print(f"Closed Rooms ({len(closed)}) [{closed_file}]:")
+    if closed:
+        for entry in closed:
             print(f"  - {entry}")
     else:
         print("  (none)")
@@ -435,7 +494,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_unblock = sub.add_parser("unblock-name", help="Remove a word or phrase from blocked-names.txt")
     p_unblock.add_argument("word", nargs="+", help="Word or phrase to remove from blocked-names.txt")
 
-    sub.add_parser("list", help="Show all banned IPs and blocked names")
+    p_close = sub.add_parser("close-room", help="Close a room code and block it from re-registering")
+    p_close.add_argument("code", help="Room code to close (1-32 ASCII letters, digits, '_' or '-')")
+    p_close.add_argument("reason", nargs="*", help="Optional reason comment")
+
+    p_reopen = sub.add_parser("reopen-room", help="Remove a room code from closed-rooms.txt")
+    p_reopen.add_argument("code", help="Room code to reopen")
+
+    sub.add_parser("list", help="Show all banned IPs, blocked names, and closed rooms")
 
     p_status = sub.add_parser("status", help="Show live stats and public rooms for each game")
     p_status.add_argument(
@@ -457,6 +523,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_block_name(args.admin_dir, args.word)
     if args.command == "unblock-name":
         return cmd_unblock_name(args.admin_dir, args.word)
+    if args.command == "close-room":
+        return cmd_close_room(args.admin_dir, args.code, args.reason)
+    if args.command == "reopen-room":
+        return cmd_reopen_room(args.admin_dir, args.code)
     if args.command == "list":
         return cmd_list(args.admin_dir)
     if args.command == "status":
