@@ -406,26 +406,34 @@ public:
     }
 
     // One room code per line, with an optional note after #.
-    void load_closed_rooms_text(const std::string& text) {
-        closed_rooms_.clear();
+    // Parses into a temporary set so invalid edits don't silently drop active closures.
+    bool load_closed_rooms_text(const std::string& text) {
+        std::unordered_set<std::string> parsed;
+        bool saw_entry_line = false;
         std::size_t pos = 0;
-        while (pos < text.size() && closed_rooms_.size() < kMaxClosedRooms) {
+        while (pos < text.size() && parsed.size() < kMaxClosedRooms) {
             const std::size_t nl = text.find('\n', pos);
             std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
             const std::size_t hash = line.find('#');
             if (hash != std::string::npos) line = line.substr(0, hash);
             const std::size_t first = line.find_first_not_of(" \t\r\n");
             if (first != std::string::npos) {
+                saw_entry_line = true;
                 const std::size_t last = line.find_last_not_of(" \t\r\n");
                 std::string entry = line.substr(first, last - first + 1);
                 const std::size_t sp = entry.find_first_of(" \t");
                 if (sp != std::string::npos) entry = entry.substr(0, sp);
-                if (is_valid_room_code(entry)) closed_rooms_.insert(entry);
+                if (is_valid_room_code(entry)) parsed.insert(entry);
             }
             if (nl == std::string::npos) break;
             pos = nl + 1;
         }
+        if (saw_entry_line && parsed.empty()) {
+            return false;
+        }
+        closed_rooms_ = std::move(parsed);
         evict_closed_rooms();
+        return true;
     }
 
     void close_room(const std::string& code) {
@@ -1652,9 +1660,18 @@ private:
                                       << ". It's larger than 512 KiB, or the server isn't allowed to read it (try chmod 644)" << std::endl;
                         }
                         closed_rooms_unreadable_ = true;
+                    } else if (!load_closed_rooms_text(text)) {
+                        if (!closed_rooms_unreadable_) {
+                            std::cout << "[psynet] Ignored " << closed_rooms_path_
+                                      << " (no valid room codes found); keeping current closed rooms\n";
+                            std::cout.flush();
+                        }
+                        closed_rooms_unreadable_ = true;
+                        closed_rooms_mtime_ = mtime;
+                        closed_rooms_file_size_ = sz;
+                        closed_rooms_has_mtime_ = true;
                     } else {
                         closed_rooms_unreadable_ = false;
-                        load_closed_rooms_text(text);
                         closed_rooms_mtime_ = mtime;
                         closed_rooms_file_size_ = sz;
                         closed_rooms_has_mtime_ = true;

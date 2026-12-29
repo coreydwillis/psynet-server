@@ -1163,6 +1163,8 @@ void test_security_checks_49() {
     server.load_closed_rooms_text("# comment\nBAD-1 # griefing (2026-12-29)\n");
     CHECK(server.closed_room_count() == 1);
     CHECK(server.active_room_count() == 0);
+    CHECK(!server.load_closed_rooms_text("bad/code!\n"));
+    CHECK(server.closed_room_count() == 1); // invalid edit keeps existing closures
     CHECK(host.ask(register3("BAD-1", "psychonauts", "11")) == "PSYRELAY1|ROOM_CLOSED|BAD-1");
     CHECK(server.active_room_count() == 0);
     server.reopen_room("BAD-1");
