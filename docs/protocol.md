@@ -39,7 +39,7 @@ A quarter of the rooms are kept for proven hosts. When the server or a game is f
 
 | Answer | Meaning |
 | :--- | :--- |
-| `REGISTERED\|<code>\|<ip>\|<port>` | Done. The address is the host's own, as the server sees it |
+| `REGISTERED\|<code>\|<ip>\|<port>\|<host_secret>` | Done. The address is the host's own, as the server sees it. `<host_secret>` is a 32-hex-digit token that newer hosts may send on `REGISTER3` (field 14 or 15), `HOST_PING\|<code>\|<ms>\|<host_secret>`, and `UNREGISTER\|<code>\|<host_secret>`. Once a room uses its secret, updates and closes require it (even if the host's NAT port changes); older clients keep working unchanged. |
 | `TAKEN\|<code>` | Another host, or another game, has this code |
 | `FULL` | The server or this game has no free rooms |
 | `UNSUPPORTED_GAME\|<game>` | The server doesn't accept this game |

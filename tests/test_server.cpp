@@ -1191,6 +1191,48 @@ void test_security_checks_49() {
     CHECK(listed.count("FOR-1") == 0);
 }
 
+void test_host_secret_32() {
+    RelayServer server;
+    set_games(server, "psychonauts");
+    CHECK(server.start(0));
+    Peer old_host(server), host(server), moved_host(server), browser(server);
+
+    // Older client (never uses secret) continues to work by source endpoint.
+    const std::string old_reg = old_host.ask(register3("OLD-SEC", "psychonauts", "11"));
+    CHECK(old_reg.starts_with(registered("OLD-SEC")));
+    CHECK(old_host.ask(register3("OLD-SEC", "psychonauts", "11")).starts_with(registered("OLD-SEC")));
+    CHECK(old_host.ask("PSYRELAY1|HOST_PING|OLD-SEC|25").empty());
+    old_host.ask("PSYRELAY1|UNREGISTER|OLD-SEC");
+    CHECK(server.active_room_count() == 0);
+    CHECK(server.host_secret_room_count() == 0);
+
+    // New host receives a 32-hex secret in REGISTERED.
+    const std::string reg = host.ask(register3("SEC-1", "psychonauts", "11"));
+    const std::size_t last_bar = reg.rfind('|');
+    CHECK(last_bar != std::string::npos);
+    const std::string secret = reg.substr(last_bar + 1);
+    CHECK(secret.size() == 32);
+
+    // Once used, host_secret_rooms increments and updates without the secret are rejected even from the original port.
+    CHECK(host.ask("PSYRELAY1|HOST_PING|SEC-1|33|" + secret).empty());
+    CHECK(server.host_secret_room_count() == 1);
+    CHECK(has(server.build_status_json(), "\"host_secret_rooms\": 1"));
+    CHECK(host.ask(register3("SEC-1", "psychonauts", "11")) == "PSYRELAY1|TAKEN|SEC-1");
+    CHECK(host.ask(register3("SEC-1", "psychonauts", "11") + "|" + std::string(32, '0')) == "PSYRELAY1|TAKEN|SEC-1");
+
+    // Host behind a NAT port change can refresh and update ping using the secret.
+    CHECK(moved_host.ask(register3("SEC-1", "psychonauts", "11") + "|" + secret).starts_with(registered("SEC-1")));
+    CHECK(moved_host.ask("PSYRELAY1|HOST_PING|SEC-1|44|" + secret).empty());
+    CHECK(browser.list("PSYRELAY1|LIST3|psychonauts")["SEC-1"].ends_with("|44"));
+
+    // Unregister without secret fails; unregister with secret succeeds even from the moved port.
+    host.ask("PSYRELAY1|UNREGISTER|SEC-1");
+    CHECK(server.active_room_count() == 1);
+    moved_host.ask("PSYRELAY1|UNREGISTER|SEC-1|" + secret);
+    CHECK(server.active_room_count() == 0);
+    CHECK(server.host_secret_room_count() == 0);
+}
+
 } // namespace
 
 int main() {
@@ -1218,5 +1260,6 @@ int main() {
     test_lookup3_and_per_game_branding();
     test_http_status_and_metrics();
     test_security_checks_49();
+    test_host_secret_32();
     std::cout << "All server tests passed\n";
 }
