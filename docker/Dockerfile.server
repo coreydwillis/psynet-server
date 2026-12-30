@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim AS builder
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
@@ -9,7 +9,7 @@ RUN gcc -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -c third_party/mo
     && g++ -O2 -std=c++20 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now -Iinclude src/main.cpp src/udp_transport.cpp src/http_status.cpp src/room_signature.cpp monocypher.o monocypher-ed25519.o -o /psynet_server \
     && strip /psynet_server
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN useradd --system --no-create-home --shell /usr/sbin/nologin psynet
 COPY --from=builder /psynet_server /usr/local/bin/psynet_server
 USER psynet
