@@ -311,7 +311,10 @@ public:
         return std::any_of(keys_.begin(), keys_.end(), [&](const ReleaseKey& k) { return k.game == game; });
     }
     std::uint64_t official_room_count() const { return official_rooms_; }
-    std::uint64_t host_secret_room_count() const { return host_secret_rooms_; }
+    std::size_t host_secret_room_count() const {
+        return static_cast<std::size_t>(std::count_if(
+            rooms_.begin(), rooms_.end(), [](const auto& entry) { return entry.second.host_secret_used; }));
+    }
     void load_blocklist_text(const std::string& text) {
         content_filter_.load_extra_text(text);
         evict_blocked_sessions();
@@ -483,7 +486,7 @@ public:
             << "  \"rate_limited_drops\": " << (rate_limited_drops_ + relay_rate_limited_drops_) << ",\n"
             << "  \"room_budget_drops\": " << room_budget_drops_ << ",\n"
             << "  \"banned_ips\": " << banned_ip_count() << ",\n"
-            << "  \"host_secret_rooms\": " << host_secret_rooms_ << ",\n"
+            << "  \"host_secret_rooms\": " << host_secret_room_count() << ",\n"
             << "  \"games\": [";
         for (std::size_t i = 0; i < games_.size(); ++i) {
             const auto [listed, total] = count_rooms(games_[i].id);
@@ -698,20 +701,21 @@ private:
         static constexpr char kHex[] = "0123456789abcdef";
         std::string out;
         out.reserve(32);
-        for (int i = 0; i < 4; ++i) {
-            const std::uint32_t v = random_();
-            for (int shift = 28; shift >= 0; shift -= 4) {
-                out.push_back(kHex[(v >> shift) & 0xFu]);
+        try {
+            for (int i = 0; i < 4; ++i) {
+                const std::uint32_t v = random_();
+                for (int shift = 28; shift >= 0; shift -= 4) {
+                    out.push_back(kHex[(v >> shift) & 0xFu]);
+                }
             }
+        } catch (const std::exception&) {
+            return {};
         }
         return out;
     }
 
-    void note_host_secret_used(RelayRoom& room) {
-        if (!room.host_secret_used) {
-            room.host_secret_used = true;
-            ++host_secret_rooms_;
-        }
+    static void note_host_secret_used(RelayRoom& room) {
+        room.host_secret_used = true;
     }
 
     const GameRule* find_game(std::string_view id) const {
@@ -1212,9 +1216,14 @@ private:
                 }
             }
 
+            std::string new_secret;
+            if (existing == rooms_.end()) {
+                new_secret = make_host_secret();
+                if (new_secret.empty()) return;
+            }
             RelayRoom& room = rooms_[code];
             if (room.host_secret.empty()) {
-                room.host_secret = make_host_secret();
+                room.host_secret = std::move(new_secret);
             }
             if (secret_ok) {
                 note_host_secret_used(room);
@@ -1793,7 +1802,6 @@ private:
     std::vector<ReleaseKey> keys_ = registry_keys();
     std::unordered_set<std::string> official_only_;
     std::uint64_t official_rooms_ = 0; // since the start
-    std::uint64_t host_secret_rooms_ = 0; // rooms that used a host secret (#32)
     std::string banlist_path_;
     std::filesystem::file_time_type banlist_mtime_{};
     std::uintmax_t banlist_file_size_ = 0;

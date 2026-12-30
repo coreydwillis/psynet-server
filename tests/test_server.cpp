@@ -1230,6 +1230,7 @@ void test_host_secret_32() {
     CHECK(server.active_room_count() == 1);
     moved_host.ask("PSYRELAY1|UNREGISTER|SEC-1|" + secret);
     CHECK(server.active_room_count() == 0);
+    CHECK(server.host_secret_room_count() == 0);
 }
 
 } // namespace
