@@ -81,6 +81,14 @@ std::string register3(const std::string& code, const std::string& game, const st
 }
 std::string registered(const std::string& code) { return "PSYRELAY1|REGISTERED|" + code + "|127.0.0.1|"; }
 
+std::string send_join(Peer& peer, const std::string& q) {
+    const std::string ch = peer.ask(q);
+    CHECK(ch.starts_with(kChallenge));
+    const std::string with_token = q + ch.substr(kChallenge.size());
+    peer.send(with_token);
+    return with_token;
+}
+
 void set_games(RelayServer& server, const std::string& games) {
     std::string error;
     CHECK(server.set_games(games, error));
@@ -503,7 +511,7 @@ void test_relay_routes() {
     CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
     const std::string head = std::string("\x06") + "INNS-1";
     const std::string route = head + std::string(16, 'i');
-    player.send("PSY2Q" + route);
+    send_join(player, "PSY2Q" + route);
     const std::string asked = dcote_host.receive();
     // The host sees the server's own ID for this player, and the player keeps theirs.
     CHECK(asked.size() == 28 && asked.starts_with("PSY2Q" + head) && asked != "PSY2Q" + route);
@@ -533,7 +541,10 @@ void test_relay_limits() {
     CHECK(host.ask(register3("CAMP-9", "psychonauts")).starts_with(registered("CAMP-9")));
     int opened = 0;
     std::string first; // the ID the host sees for the first player
-    const auto open_route = [&](char c) { flooder.send("PSY2Q" + std::string("\x06") + "CAMP-9" + std::string(16, c)); };
+    const std::string ch = flooder.ask("PSYRELAY1|PROVE");
+    CHECK(ch.starts_with(kChallenge));
+    const std::string token = ch.substr(kChallenge.size());
+    const auto open_route = [&](char c) { flooder.send("PSY2Q" + std::string("\x06") + "CAMP-9" + std::string(16, c) + token); };
     for (char c = 'a'; c < 'a' + 10; ++c) {
         open_route(c);
         const std::string asked = host.receive();
@@ -577,7 +588,7 @@ void test_unfinished_joins() {
     CHECK(host.ask(register3("CAMP-9", "psychonauts")).starts_with(registered("CAMP-9")));
     const std::string head = std::string("\x06") + "CAMP-9";
     const std::string mine = head + std::string(16, 'p');
-    player.send("PSY2Q" + mine);
+    send_join(player, "PSY2Q" + mine);
     const std::string seen = host.receive().substr(5);
     host.send("PSY2K" + seen + "key");
     CHECK(!player.receive().empty());
@@ -590,6 +601,9 @@ void test_unfinished_joins() {
     // Linux can send from any address in 127.0.0.0/8, so these come from 100 different ones.
     for (int i = 0; i < 100; ++i) {
         const int s = ::socket(AF_INET, SOCK_DGRAM, 0);
+        timeval tv{};
+        tv.tv_usec = 200000;
+        ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         sockaddr_in from{}, to{};
         from.sin_family = to.sin_family = AF_INET;
         from.sin_addr.s_addr = htonl(0x7f010001u + static_cast<unsigned>(i));
@@ -598,6 +612,17 @@ void test_unfinished_joins() {
         CHECK(::bind(s, reinterpret_cast<sockaddr*>(&from), sizeof from) == 0);
         const std::string ask = "PSY2Q" + head + std::string(15, 'q') + static_cast<char>(i);
         CHECK(::sendto(s, ask.data(), ask.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to) > 0);
+        char buf[256];
+        ssize_t n = -1;
+        for (int p = 0; p < 50 && n <= 0; ++p) {
+            server.poll_once();
+            n = ::recvfrom(s, buf, sizeof buf, 0, nullptr, nullptr);
+        }
+        CHECK(n > 0);
+        const std::string ch(buf, static_cast<std::size_t>(n));
+        CHECK(ch.starts_with(kChallenge));
+        const std::string proven_ask = ask + ch.substr(kChallenge.size());
+        CHECK(::sendto(s, proven_ask.data(), proven_ask.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to) > 0);
         ::close(s);
         CHECK(!host.receive().empty()); // every one of them gets a place
     }
@@ -641,9 +666,12 @@ void test_code_guesses() {
     Peer host(server), player(server);
     CHECK(host.ask(register3("OPEN", "psychonauts")).starts_with(registered("OPEN")));
     CHECK(host.ask(register3("QUIET", "psychonauts", "7", "0")).starts_with(registered("QUIET")));
+    const std::string ch = player.ask("PSYRELAY1|PROVE");
+    CHECK(ch.starts_with(kChallenge));
+    const std::string token = ch.substr(kChallenge.size());
     char id = 'a';
     const auto join = [&](const std::string& code) {
-        player.send("PSY2Q" + std::string(1, static_cast<char>(code.size())) + code + std::string(16, id++));
+        player.send("PSY2Q" + std::string(1, static_cast<char>(code.size())) + code + std::string(16, id++) + token);
         return player.receive();
     };
     for (int i = 0; i < 9; ++i) CHECK(join("NONE-1") == "PSYRELAY1|NOTFOUND|NONE-1"); // asking again is free
@@ -799,7 +827,7 @@ void test_security_and_connectivity_hardening() {
         Peer host(server), client(server);
         CHECK(host.ask(register3("EVICT1", "psychonauts")).starts_with(registered("EVICT1")));
         const std::string route = std::string("\x06") + "EVICT1" + std::string(16, 'e');
-        client.send("PSY2Q" + route);
+        send_join(client, "PSY2Q" + route);
         CHECK(host.receive().starts_with("PSY2Q" + route.substr(0, 7)));
         const std::string menu = "PSYRELAY1|MENU|psychonauts|7|Raz|raz,1,2,3";
         const std::string ch = host.ask(menu);
@@ -820,11 +848,11 @@ void test_security_and_connectivity_hardening() {
         CHECK(host.ask(register3("SCALE1", "psychonauts")).starts_with(registered("SCALE1")));
         const std::string r1 = std::string("\x06") + "SCALE1" + std::string(16, '1');
         const std::string r2 = std::string("\x06") + "SCALE1" + std::string(16, '2');
-        c1.send("PSY2Q" + r1);
+        send_join(c1, "PSY2Q" + r1);
         const std::string q1 = host.receive();
         CHECK(q1.starts_with("PSY2Q" + r1.substr(0, 7)) && q1.size() == 5 + r1.size());
         const std::string h1 = q1.substr(5); // the ID the host sees
-        c2.send("PSY2Q" + r2);
+        send_join(c2, "PSY2Q" + r2);
         const std::string q2 = host.receive();
         CHECK(q2.starts_with("PSY2Q" + r2.substr(0, 7)) && q2.size() == 5 + r2.size());
         const std::string h2 = q2.substr(5);
@@ -1055,7 +1083,7 @@ void test_http_status_and_metrics() {
     CHECK(host.ask(register3("MET-1", "dcote", "12")).starts_with(registered("MET-1")));
     CHECK(extra.ask(register3("MET-2", "dcote", "12")) == "PSYRELAY1|FULL"); // triggers full_table_drops_
     const std::string route = std::string("\x05") + "MET-1" + std::string(16, 'm');
-    client.send("PSY2Q" + route);
+    send_join(client, "PSY2Q" + route);
     CHECK(host.receive().starts_with(std::string("PSY2Q\x05") + "MET-1"));
 
     const std::string prom = server.build_prometheus_metrics();
@@ -1233,6 +1261,44 @@ void test_host_secret_32() {
     CHECK(server.host_secret_room_count() == 0);
 }
 
+void test_join_token_32() {
+    RelayServer server;
+    set_games(server, "psychonauts");
+    CHECK(server.start(0));
+    Peer host(server), priv_host(server), player(server);
+
+    CHECK(host.ask(register3("TOK-PUB", "psychonauts", "11")).starts_with(registered("TOK-PUB")));
+    CHECK(priv_host.ask(register3("TOK-PRV", "psychonauts", "11", "0")).starts_with(registered("TOK-PRV")));
+
+    const std::string q_pub = "PSY2Q" + std::string("\x07") + "TOK-PUB" + std::string(16, 't');
+    const std::string q_prv = "PSY2Q" + std::string("\x07") + "TOK-PRV" + std::string(16, 'p');
+    const std::string q_miss = "PSY2Q" + std::string("\x07") + "TOK-MIS" + std::string(16, 'm');
+
+    // Missing room, private room, and public room all answer identically with LIST_CHALLENGE until proven.
+    CHECK(player.ask(q_miss).starts_with(kChallenge));
+    CHECK(player.ask(q_prv).starts_with(kChallenge));
+    const std::string ch = player.ask(q_pub);
+    CHECK(ch.starts_with(kChallenge));
+    CHECK(host.receive().empty()); // host never sees an unproven join request
+    CHECK(server.join_token_route_count() == 0);
+
+    // Invalid token also returns LIST_CHALLENGE and does not touch the host.
+    CHECK(player.ask(q_pub + "1-1").starts_with(kChallenge));
+    CHECK(host.receive().empty());
+
+    // Valid token allocates the route, strips the token before forwarding to the host, and updates live count.
+    const std::string token = ch.substr(kChallenge.size());
+    player.send(q_pub + token);
+    const std::string forwarded = host.receive();
+    CHECK(forwarded.size() == q_pub.size());
+    CHECK(forwarded.starts_with("PSY2Q" + std::string("\x07") + "TOK-PUB"));
+    CHECK(server.join_token_route_count() == 1);
+    CHECK(has(server.build_status_json(), "\"join_token_routes\": 1"));
+
+    // After answering the challenge, missing room returns NOTFOUND.
+    CHECK(player.ask(q_miss + token) == "PSYRELAY1|NOTFOUND|TOK-MIS");
+}
+
 } // namespace
 
 int main() {
@@ -1261,5 +1327,6 @@ int main() {
     test_http_status_and_metrics();
     test_security_checks_49();
     test_host_secret_32();
+    test_join_token_32();
     std::cout << "All server tests passed\n";
 }
