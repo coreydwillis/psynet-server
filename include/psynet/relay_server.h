@@ -1181,6 +1181,7 @@ private:
                 return;
             }
 
+            std::string new_secret;
             if (existing != rooms_.end()) {
                 // Never move a room to another game. Once the host uses its secret, only that secret may refresh it
                 // (even if the host's NAT port changed). Before then, keep matching source endpoint for older clients.
@@ -1209,6 +1210,8 @@ private:
                     send_text(transport_, dgram.from, "PSYRELAY1|RATE_LIMIT");
                     return;
                 }
+                new_secret = make_host_secret();
+                if (new_secret.empty()) return;
                 if (!make_place(game, proven)) {
                     ++full_table_drops_;
                     send_text(transport_, dgram.from, "PSYRELAY1|FULL");
@@ -1216,11 +1219,6 @@ private:
                 }
             }
 
-            std::string new_secret;
-            if (existing == rooms_.end()) {
-                new_secret = make_host_secret();
-                if (new_secret.empty()) return;
-            }
             RelayRoom& room = rooms_[code];
             if (room.host_secret.empty()) {
                 room.host_secret = std::move(new_secret);
