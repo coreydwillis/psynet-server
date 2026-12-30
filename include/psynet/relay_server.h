@@ -85,6 +85,8 @@ struct RelayRoom {
     ByteBudget host_answers; // the same for answers to joins, apart so a rush of joins can't slow the players
     ByteBudget join_requests; // apart, so a rush of them can't slow the players
     unsigned host_ping_ms = 0; // host to this server, as the host measured it. 0 when it hasn't said
+    std::string host_secret;   // per-room 128-bit hex secret returned in REGISTERED (#32)
+    bool host_secret_used = false; // once used, updates/close require this secret (survives NAT port changes)
 };
 
 // Someone in a game's main menu who other players there can see. `state` is the game's own text,
@@ -309,6 +311,7 @@ public:
         return std::any_of(keys_.begin(), keys_.end(), [&](const ReleaseKey& k) { return k.game == game; });
     }
     std::uint64_t official_room_count() const { return official_rooms_; }
+    std::uint64_t host_secret_room_count() const { return host_secret_rooms_; }
     void load_blocklist_text(const std::string& text) {
         content_filter_.load_extra_text(text);
         evict_blocked_sessions();
@@ -480,6 +483,7 @@ public:
             << "  \"rate_limited_drops\": " << (rate_limited_drops_ + relay_rate_limited_drops_) << ",\n"
             << "  \"room_budget_drops\": " << room_budget_drops_ << ",\n"
             << "  \"banned_ips\": " << banned_ip_count() << ",\n"
+            << "  \"host_secret_rooms\": " << host_secret_rooms_ << ",\n"
             << "  \"games\": [";
         for (std::size_t i = 0; i < games_.size(); ++i) {
             const auto [listed, total] = count_rooms(games_[i].id);
@@ -679,6 +683,35 @@ private:
                (room.official || !official_only_.contains(room.game)) &&
                is_valid_level_for_game(room.game, room.host_level) &&
                is_valid_mode_for_game(room.game, room.gamemode);
+    }
+
+    static bool constant_time_eq(std::string_view a, std::string_view b) {
+        if (a.empty() || a.size() != b.size()) return false;
+        unsigned char diff = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+        }
+        return diff == 0;
+    }
+
+    std::string make_host_secret() {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(32);
+        for (int i = 0; i < 4; ++i) {
+            const std::uint32_t v = random_();
+            for (int shift = 28; shift >= 0; shift -= 4) {
+                out.push_back(kHex[(v >> shift) & 0xFu]);
+            }
+        }
+        return out;
+    }
+
+    void note_host_secret_used(RelayRoom& room) {
+        if (!room.host_secret_used) {
+            room.host_secret_used = true;
+            ++host_secret_rooms_;
+        }
     }
 
     const GameRule* find_game(std::string_view id) const {
@@ -1085,11 +1118,26 @@ private:
             const std::string& code = parts[2];
             if (!is_valid_room_code(code)) return;
 
-            // A host can add an address proof after the last field. See PROVE.
-            const bool proven = parts.size() == 14 && proof_.check(parts[13], dgram.from.ip, dgram.from.port,
-                                                                   std::chrono::steady_clock::now());
-            if ((parts.size() != 13 && !proven) || !valid_public_name(parts[7], 32) || !valid_public_name(parts[10], 48) ||
-                (parts[8] != "0" && parts[8] != "1") || (parts[9] != "0" && parts[9] != "1")) {
+            auto existing = rooms_.find(code);
+            // A host can add an address proof (field 14) and/or host secret (field 14 on refresh, or field 15).
+            const bool proven = (parts.size() == 14 || parts.size() == 15) && !parts[13].empty() &&
+                                proof_.check(parts[13], dgram.from.ip, dgram.from.port,
+                                             std::chrono::steady_clock::now());
+            const bool has_secret_14 = existing != rooms_.end() && parts.size() == 14 &&
+                                       constant_time_eq(parts[13], existing->second.host_secret);
+            const bool has_secret_15 = existing != rooms_.end() && parts.size() == 15 &&
+                                       (parts[13].empty() || proven) &&
+                                       constant_time_eq(parts[14], existing->second.host_secret);
+            const bool secret_ok = has_secret_14 || has_secret_15;
+            const bool bad_secret_for_locked_room =
+                existing != rooms_.end() && existing->second.host_secret_used &&
+                (parts.size() == 13 || (parts.size() == 14 && !has_secret_14) ||
+                 (parts.size() == 15 && !has_secret_15));
+            const bool bad_extra =
+                parts.size() != 13 && !proven && !secret_ok && !bad_secret_for_locked_room;
+            if (parts.size() < 13 || bad_extra || !valid_public_name(parts[7], 32) ||
+                !valid_public_name(parts[10], 48) || (parts[8] != "0" && parts[8] != "1") ||
+                (parts[9] != "0" && parts[9] != "1")) {
                 send_text(transport_, dgram.from, "PSYRELAY1|INVALID_NAME|" + code);
                 return;
             }
@@ -1129,10 +1177,14 @@ private:
                 return;
             }
 
-            auto existing = rooms_.find(code);
             if (existing != rooms_.end()) {
-                // Only the active owner can refresh a room, and never move it to another game.
-                if (!(existing->second.host_endpoint == dgram.from) || existing->second.game != game) {
+                // Never move a room to another game. Once the host uses its secret, only that secret may refresh it
+                // (even if the host's NAT port changed). Before then, keep matching source endpoint for older clients.
+                const bool allowed = existing->second.game == game &&
+                                     (existing->second.host_secret_used
+                                          ? secret_ok
+                                          : (secret_ok || existing->second.host_endpoint == dgram.from));
+                if (!allowed) {
                     send_text(transport_, dgram.from, count_code(dgram.from, code) ? "PSYRELAY1|TAKEN|" + code
                                                                                   : "PSYRELAY1|RATE_LIMIT");
                     return;
@@ -1161,6 +1213,12 @@ private:
             }
 
             RelayRoom& room = rooms_[code];
+            if (room.host_secret.empty()) {
+                room.host_secret = make_host_secret();
+            }
+            if (secret_ok) {
+                note_host_secret_used(room);
+            }
             room.proven = room.proven || proven;
             room.game = game;
             room.version = version;
@@ -1178,7 +1236,8 @@ private:
             room.last_heartbeat = std::chrono::steady_clock::now();
 
             send_text(transport_, dgram.from,
-                      "PSYRELAY1|REGISTERED|" + code + "|" + dgram.from.ip + "|" + std::to_string(dgram.from.port));
+                      "PSYRELAY1|REGISTERED|" + code + "|" + dgram.from.ip + "|" +
+                          std::to_string(dgram.from.port) + "|" + room.host_secret);
             // Asked again each time the host registers, so it also proves itself after a restart of this server,
             // and when another player has taken over the room. Older games ignore it.
             if (room.wants_public && !private_only_ && !room.official && has_keys(game)) {
@@ -1224,7 +1283,13 @@ private:
         if (cmd == "UNREGISTER" && parts.size() >= 3) {
             if (!is_valid_room_code(parts[2])) return;
             auto it = rooms_.find(parts[2]);
-            if (it != rooms_.end() && it->second.host_endpoint == dgram.from) {
+            if (it == rooms_.end()) return;
+            const bool secret_ok = parts.size() >= 4 && constant_time_eq(parts[3], it->second.host_secret);
+            if (secret_ok) note_host_secret_used(it->second);
+            const bool allowed = it->second.host_secret_used
+                                     ? secret_ok
+                                     : (secret_ok || it->second.host_endpoint == dgram.from);
+            if (allowed) {
                 rooms_.erase(it);
             }
             return;
@@ -1232,13 +1297,23 @@ private:
 
         // How far the host is from this server, so a list can add the browser's own distance. A separate
         // command, because older servers refuse a REGISTER3 with another field.
-        if (cmd == "HOST_PING" && parts.size() == 4) {
+        if (cmd == "HOST_PING" && (parts.size() == 4 || parts.size() == 5)) {
             unsigned ms = 0;
             const auto result = std::from_chars(parts[3].data(), parts[3].data() + parts[3].size(), ms);
             const auto it = rooms_.find(parts[2]);
             if (result.ec == std::errc{} && result.ptr == parts[3].data() + parts[3].size() && ms >= 1 && ms <= 5000 &&
-                it != rooms_.end() && it->second.host_endpoint == dgram.from) {
-                it->second.host_ping_ms = ms;
+                it != rooms_.end()) {
+                const bool secret_ok = parts.size() == 5 && constant_time_eq(parts[4], it->second.host_secret);
+                if (secret_ok) {
+                    note_host_secret_used(it->second);
+                    it->second.host_endpoint = dgram.from;
+                }
+                const bool allowed = it->second.host_secret_used
+                                         ? secret_ok
+                                         : (secret_ok || it->second.host_endpoint == dgram.from);
+                if (allowed) {
+                    it->second.host_ping_ms = ms;
+                }
             }
             return;
         }
@@ -1718,6 +1793,7 @@ private:
     std::vector<ReleaseKey> keys_ = registry_keys();
     std::unordered_set<std::string> official_only_;
     std::uint64_t official_rooms_ = 0; // since the start
+    std::uint64_t host_secret_rooms_ = 0; // rooms that used a host secret (#32)
     std::string banlist_path_;
     std::filesystem::file_time_type banlist_mtime_{};
     std::uintmax_t banlist_file_size_ = 0;
