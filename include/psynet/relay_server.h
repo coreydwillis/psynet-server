@@ -56,6 +56,7 @@ struct RelayClientEntry {
     bool answered = false; // the host answered, so it receives what is sent to it
     bool talking = false;  // the player answered the host
     bool joined = false;   // the host accepted that answer
+    bool token_proven = false; // the join request carried a valid LIST_CHALLENGE/PROVE token (#32)
     std::uint64_t opened = 0;
     ByteBudget sent{};
     ByteBudget host_frames{}; // from the host to this player. Counts frames, not bytes
@@ -315,6 +316,15 @@ public:
         return static_cast<std::size_t>(std::count_if(
             rooms_.begin(), rooms_.end(), [](const auto& entry) { return entry.second.host_secret_used; }));
     }
+    std::size_t join_token_route_count() const {
+        std::size_t count = 0;
+        for (const auto& [_, room] : rooms_) {
+            for (const auto& [__, route] : room.routes) {
+                if (route.token_proven) ++count;
+            }
+        }
+        return count;
+    }
     void load_blocklist_text(const std::string& text) {
         content_filter_.load_extra_text(text);
         evict_blocked_sessions();
@@ -487,6 +497,7 @@ public:
             << "  \"room_budget_drops\": " << room_budget_drops_ << ",\n"
             << "  \"banned_ips\": " << banned_ip_count() << ",\n"
             << "  \"host_secret_rooms\": " << host_secret_room_count() << ",\n"
+            << "  \"join_token_routes\": " << join_token_route_count() << ",\n"
             << "  \"games\": [";
         for (std::size_t i = 0; i < games_.size(); ++i) {
             const auto [listed, total] = count_rooms(games_[i].id);
@@ -965,13 +976,31 @@ private:
         if (p.size() < 23 || p.size() > kMaxRelayPacketBytes + 128 ||
             p[5] > 32 || p.size() < 22u + p[5]) return;
         const bool request = p[4] == 'Q';
-        if (request && p.size() != 22u + p[5]) return;
+        const std::size_t base_q_len = 22u + p[5];
         if (request && !check_control_rate_limit(d.from)) return;
+        bool token_proven = false;
+        if (request && p.size() > base_q_len) {
+            if (p.size() - base_q_len > 64) return;
+            const std::string token(p.begin() + base_q_len, p.end());
+            const auto now_check = std::chrono::steady_clock::now();
+            if (!proof_.check(token, d.from.ip, d.from.port, now_check)) {
+                send_text(transport_, d.from, "PSYRELAY1|LIST_CHALLENGE|" + proof_.token(d.from.ip, d.from.port, now_check),
+                          Answer::Challenge);
+                return;
+            }
+            token_proven = true;
+        }
         std::string code(p.begin()+6, p.begin()+6+p[5]);
         if (!is_valid_room_code(code)) return;
         auto it = rooms_.find(code);
         if (it == rooms_.end()) {
             if (request) {
+                if (!token_proven) {
+                    send_text(transport_, d.from,
+                              "PSYRELAY1|LIST_CHALLENGE|" + proof_.token(d.from.ip, d.from.port, std::chrono::steady_clock::now()),
+                              Answer::Challenge);
+                    return;
+                }
                 send_text(transport_, d.from, count_code(d.from, code) ? "PSYRELAY1|NOTFOUND|" + code
                                                                        : "PSYRELAY1|RATE_LIMIT");
             } else {
@@ -1000,7 +1029,8 @@ private:
         // The host sees this server's own random ID for each player. When it uses that ID, it really
         // is at its address. The ID means nothing to the games, and each side only ever sees one.
         const auto forward = [&](const Endpoint& to, const std::string& as) {
-            auto frame = p;
+            std::vector<std::uint8_t> frame =
+                request ? std::vector<std::uint8_t>(p.begin(), p.begin() + base_q_len) : p;
             std::copy(as.begin(), as.end(), frame.begin() + 6 + p[5]);
             return transport_.send_to(to, frame);
         };
@@ -1024,6 +1054,11 @@ private:
             sent = forward(route->second.endpoint, route->first);
         } else {
             if (request && !routes.count(id)) {
+                if (!token_proven) {
+                    send_text(transport_, d.from, "PSYRELAY1|LIST_CHALLENGE|" + proof_.token(d.from.ip, d.from.port, now),
+                              Answer::Challenge);
+                    return;
+                }
                 // Counted like a missing room, so the answers don't differ.
                 if (!room.is_public && !count_code(d.from, code)) {
                     send_text(transport_, d.from, "PSYRELAY1|RATE_LIMIT");
@@ -1059,11 +1094,13 @@ private:
                 RelayClientEntry entry{d.from, now};
                 entry.host_id = random_id();
                 entry.opened = ++routes_opened_;
+                entry.token_proven = token_proven;
                 room.host_ids[entry.host_id] = id;
                 routes.emplace(id, std::move(entry));
             }
             auto route = routes.find(id);
             if (route == routes.end() || !(route->second.endpoint == d.from)) return;
+            if (request && token_proven) route->second.token_proven = true;
             if (!request && p[4] != 'R' && p[4] != 'D') return;
             // A real host answers a join first. Until it does, nothing else is sent to its address.
             if (!request && !route->second.answered) return;
@@ -1074,7 +1111,7 @@ private:
         }
         if (sent) {
             ++relayed_packets_;
-            relayed_bytes_ += p.size();
+            relayed_bytes_ += request ? base_q_len : p.size();
         } else {
             ++send_failures_;
         }

@@ -125,7 +125,7 @@ Send `PSYRELAY1|MENU_LEAVE` when leaving the menu. A player who stops sending di
 "PSY2" | type (1 byte) | code length (1 byte) | code | connection ID (16 bytes) | payload
 ```
 
-The relay doesn't read the payload. The player picks a random connection ID and sends `Q` with no payload to open a route. The host can send `K` and `D`, and the player can send `R` and `D`. Each route reaches one player.
+Except for the proof token on `Q`, the relay doesn't read the payload. The player picks a random connection ID and sends `Q` with no payload to open a route. For a new route, the server replies with `PSYRELAY1|LIST_CHALLENGE|<token>` until the player resends `Q` with `<token>` appended as the payload (max 64 bytes). The server verifies and strips `<token>` before forwarding the plain `Q` frame to the host. Missing, private, and public rooms all return `LIST_CHALLENGE` until the player proves its address. The host can send `K` and `D`, and the player can send `R` and `D`. Each route reaches one player.
 
 The host sees a different connection ID than the one the player picked. The server swaps the two in both directions, so treat the ID as opaque and use the one you receive.
 
