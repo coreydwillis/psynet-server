@@ -75,11 +75,13 @@ struct Peer {
     }
 };
 
-std::string register3(const std::string& code, const std::string& game, const std::string& version = "auto",
+std::string register3(const std::string& code, const std::string& game, const std::string& version,
                       const std::string& is_public = "1") {
+    return "PSYRELAY1|REGISTER3|" + code + "|1|8|coop|CAMA|Jack|" + is_public + "|0|My room|" + game + "|" + version;
+}
+std::string register3(const std::string& code, const std::string& game) {
     const KnownGame* known = find_known_game(game);
-    const std::string actual_version = version != "auto" ? version : std::to_string(known ? known->current_protocol_version : 13);
-    return "PSYRELAY1|REGISTER3|" + code + "|1|8|coop|CAMA|Jack|" + is_public + "|0|My room|" + game + "|" + actual_version;
+    return register3(code, game, std::to_string(known ? known->current_protocol_version : 13));
 }
 std::string registered(const std::string& code) { return "PSYRELAY1|REGISTERED|" + code + "|127.0.0.1|"; }
 
