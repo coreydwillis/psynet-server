@@ -722,7 +722,7 @@ void test_menu_players() {
     const std::string seen = enter(lili, menu("Lili", "lili,4,5,6"));
     CHECK(seen.starts_with("PSYRELAY1|MENU|") && seen.ends_with("|Raz|raz,1,2,3"));
     CHECK(enter(watcher, menu("Watcher", "")).ends_with("|Raz|raz,1,2,3"));
-    CHECK(enter(old, menu("Old", "raz,0,0,0", "psychonauts", "13")) == "PSYRELAY1|MENU"); // another version
+    CHECK(enter(old, menu("Old", "raz,0,0,0", "psychonauts", "14")) == "PSYRELAY1|MENU"); // another version
     settle();
     const std::string mine = raz.ask(menu("Raz", "raz,7,8,9"));
     CHECK(mine.ends_with("|Lili|lili,4,5,6") && !has(mine, "Watcher") && !has(mine, "Old"));
