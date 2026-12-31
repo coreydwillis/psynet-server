@@ -75,7 +75,7 @@ struct Peer {
     }
 };
 
-std::string register3(const std::string& code, const std::string& game, const std::string& version = "12",
+std::string register3(const std::string& code, const std::string& game, const std::string& version = "13",
                       const std::string& is_public = "1") {
     return "PSYRELAY1|REGISTER3|" + code + "|1|8|coop|CAMA|Jack|" + is_public + "|0|My room|" + game + "|" + version;
 }
@@ -122,7 +122,7 @@ void test_rooms_stay_in_their_game() {
     CHECK(server.start(0));
     Peer camp_host(server), psy_host(server), dcote_host(server), hidden_host(server), browser(server);
     CHECK(camp_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
-    CHECK(psy_host.ask(register3("CAMP-2", "psychonauts", "12")).starts_with(registered("CAMP-2")));
+    CHECK(psy_host.ask(register3("CAMP-2", "psychonauts", "13")).starts_with(registered("CAMP-2")));
     CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
     CHECK(hidden_host.ask(register3("INNS-2", "dcote", "12", "0")).starts_with(registered("INNS-2")));
 
@@ -665,7 +665,7 @@ void test_code_guesses() {
     CHECK(server.start(0));
     Peer host(server), player(server);
     CHECK(host.ask(register3("OPEN", "psychonauts")).starts_with(registered("OPEN")));
-    CHECK(host.ask(register3("QUIET", "psychonauts", "12", "0")).starts_with(registered("QUIET")));
+    CHECK(host.ask(register3("QUIET", "psychonauts", "13", "0")).starts_with(registered("QUIET")));
     const std::string ch = player.ask("PSYRELAY1|PROVE");
     CHECK(ch.starts_with(kChallenge));
     const std::string token = ch.substr(kChallenge.size());
@@ -707,7 +707,7 @@ void test_menu_players() {
     server.load_blocklist_text("badword");
     CHECK(server.start(0));
     const auto menu = [](const std::string& name, const std::string& state, const std::string& game = "psychonauts",
-                         const std::string& version = "12") {
+                         const std::string& version = "13") {
         return "PSYRELAY1|MENU|" + game + "|" + version + "|" + name + "|" + state;
     };
     const auto enter = [&](Peer& p, const std::string& text) {
@@ -769,7 +769,7 @@ void test_menu_crowd() {
         }
         return std::string();
     };
-    const auto menu = [&](int i) { return "PSYRELAY1|MENU|psychonauts|12|" + name(i) + "|" + state(i); };
+    const auto menu = [&](int i) { return "PSYRELAY1|MENU|psychonauts|13|" + name(i) + "|" + state(i); };
     for (int i = 0; i < kPlayers; ++i) {
         sockets.push_back(::socket(AF_INET, SOCK_DGRAM, 0));
         sockaddr_in from{};
@@ -810,13 +810,13 @@ void test_security_and_connectivity_hardening() {
         server.load_blocklist_text("custombad");
         CHECK(server.start(0));
         Peer peer(server);
-        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|psychonauts|12") ==
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-1|1|8|coop|A|Jack|1|0|steam support|psychonauts|13") ==
               "PSYRELAY1|BLOCKED_NAME|R-1");
         // "custombad" with UTF-8 combining acute accent (U+0301 = \xCC\x81) after 'c'
-        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-2|1|8|coop|A|Jack|1|0|c\xCC\x81ustombad|psychonauts|12") ==
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-2|1|8|coop|A|Jack|1|0|c\xCC\x81ustombad|psychonauts|13") ==
               "PSYRELAY1|BLOCKED_NAME|R-2");
         // U+1CD0 (Vedic Tone Karshana, category Mn, UTF-8 \xE1\xB3\x90) inside a multi-word name
-        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-3|1|8|coop|A|Jack|1|0|hello c\xE1\xB3\x90ustombad|psychonauts|12") ==
+        CHECK(peer.ask("PSYRELAY1|REGISTER3|R-3|1|8|coop|A|Jack|1|0|hello c\xE1\xB3\x90ustombad|psychonauts|13") ==
               "PSYRELAY1|BLOCKED_NAME|R-3");
     }
 
@@ -829,7 +829,7 @@ void test_security_and_connectivity_hardening() {
         const std::string route = std::string("\x06") + "EVICT1" + std::string(16, 'e');
         send_join(client, "PSY2Q" + route);
         CHECK(host.receive().starts_with("PSY2Q" + route.substr(0, 7)));
-        const std::string menu = "PSYRELAY1|MENU|psychonauts|12|Raz|raz,1,2,3";
+        const std::string menu = "PSYRELAY1|MENU|psychonauts|13|Raz|raz,1,2,3";
         const std::string ch = host.ask(menu);
         CHECK(ch.starts_with(kChallenge));
         CHECK(host.ask(menu + "|" + ch.substr(kChallenge.size())) == "PSYRELAY1|MENU");
@@ -996,13 +996,13 @@ void test_content_filter_hardening() {
     server.set_control_rate_limit(100000);
     CHECK(server.start(0));
     Peer host(server), watcher(server);
-    CHECK(host.ask("PSYRELAY1|REGISTER3|LIVE1|1|8|coop|CAMA|FreshTroll|1|0|Normal Room|psychonauts|12")
+    CHECK(host.ask("PSYRELAY1|REGISTER3|LIVE1|1|8|coop|CAMA|FreshTroll|1|0|Normal Room|psychonauts|13")
               .starts_with(registered("LIVE1")));
-    const std::string m1 = "PSYRELAY1|MENU|psychonauts|12|FreshTroll|raz,1,2,3";
+    const std::string m1 = "PSYRELAY1|MENU|psychonauts|13|FreshTroll|raz,1,2,3";
     const std::string ch1 = host.ask(m1);
     CHECK(ch1.starts_with(kChallenge));
     CHECK(host.ask(m1 + "|" + ch1.substr(kChallenge.size())) == "PSYRELAY1|MENU");
-    const std::string m2 = "PSYRELAY1|MENU|psychonauts|12|Watcher|";
+    const std::string m2 = "PSYRELAY1|MENU|psychonauts|13|Watcher|";
     const std::string ch2 = watcher.ask(m2);
     CHECK(ch2.starts_with(kChallenge));
     CHECK(has(watcher.ask(m2 + "|" + ch2.substr(kChallenge.size())), "FreshTroll"));
@@ -1035,9 +1035,9 @@ void test_lookup3_and_per_game_branding() {
     CHECK(client.ask("PSYRELAY1|PING|dcote") == "PSYRELAY1|PONG|0|0|Innsmouth Relay|Global MOTD");
 
     // Register public psychonauts room, public dcote room, and unlisted psychonauts room.
-    CHECK(host.ask(register3("CAMP-1", "psychonauts", "12")).starts_with(registered("CAMP-1")));
+    CHECK(host.ask(register3("CAMP-1", "psychonauts", "13")).starts_with(registered("CAMP-1")));
     CHECK(dcote_host.ask(register3("INNS-1", "dcote", "12")).starts_with(registered("INNS-1")));
-    CHECK(hidden.ask(register3("PRIV-1", "psychonauts", "12", "0")).starts_with(registered("PRIV-1")));
+    CHECK(hidden.ask(register3("PRIV-1", "psychonauts", "13", "0")).starts_with(registered("PRIV-1")));
     CHECK(host.ask("PSYRELAY1|HOST_PING|CAMP-1|37").empty());
 
     const auto lookup = [&](Peer& p, const std::string& game, const std::string& code) {
@@ -1055,14 +1055,14 @@ void test_lookup3_and_per_game_branding() {
 
     // Public room lookup returns game, version, player count, password flag, details, and host ping (never host IP).
     const std::string camp = lookup(client, "psychonauts", "CAMP-1");
-    CHECK(camp == "PSYRELAY1|ROOM|CAMP-1|psychonauts|12|1|8|0|coop|CAMA|Jack|My room|37");
+    CHECK(camp == "PSYRELAY1|ROOM|CAMP-1|psychonauts|13|1|8|0|coop|CAMA|Jack|My room|37");
     CHECK(!has(camp, "127.0.0.1"));
 
     // Cross-game invite code lookup reveals the room's actual game so the launcher can warn the player.
     CHECK(lookup(client, "psychonauts", "INNS-1") == "PSYRELAY1|ROOM|INNS-1|dcote|12|1|8|0|coop|CAMA|Jack|My room");
 
     // Unlisted room lookup works with the exact code, and shares the anti-enumeration guess limit with missing rooms.
-    CHECK(lookup(client, "psychonauts", "PRIV-1") == "PSYRELAY1|ROOM|PRIV-1|psychonauts|12|1|8|0|coop|CAMA|Jack|My room");
+    CHECK(lookup(client, "psychonauts", "PRIV-1") == "PSYRELAY1|ROOM|PRIV-1|psychonauts|13|1|8|0|coop|CAMA|Jack|My room");
     CHECK(lookup(client, "psychonauts", "MISS-1") == "PSYRELAY1|NOTFOUND|MISS-1");
     CHECK(lookup(client, "psychonauts", "MISS-2") == "PSYRELAY1|NOTFOUND|MISS-2");
     CHECK(lookup(client, "psychonauts", "MISS-3") == "PSYRELAY1|RATE_LIMIT");
@@ -1186,7 +1186,7 @@ void test_security_checks_49() {
     Peer host(server), host2(server), old_peer(server), browser(server);
 
     // 1. close-room evicts active room, blocks re-registration, and reopen-room allows it again.
-    CHECK(host.ask(register3("BAD-1", "psychonauts", "12")).starts_with(registered("BAD-1")));
+    CHECK(host.ask(register3("BAD-1", "psychonauts", "13")).starts_with(registered("BAD-1")));
     CHECK(server.active_room_count() == 1);
     server.load_closed_rooms_text("# comment\nBAD-1 # griefing (2026-12-29)\n");
     CHECK(server.closed_room_count() == 1);
@@ -1194,23 +1194,23 @@ void test_security_checks_49() {
     CHECK(!server.load_closed_rooms_text("bad/code!\n"));
     CHECK(!server.load_closed_rooms_text("GOOD-1\nbad/code!\n"));
     CHECK(server.closed_room_count() == 1); // invalid edit keeps existing closures
-    CHECK(host.ask(register3("BAD-1", "psychonauts", "12")) == "PSYRELAY1|ROOM_CLOSED|BAD-1");
+    CHECK(host.ask(register3("BAD-1", "psychonauts", "13")) == "PSYRELAY1|ROOM_CLOSED|BAD-1");
     CHECK(server.active_room_count() == 0);
     server.reopen_room("BAD-1");
-    CHECK(host.ask(register3("BAD-1", "psychonauts", "12")).starts_with(registered("BAD-1")));
+    CHECK(host.ask(register3("BAD-1", "psychonauts", "13")).starts_with(registered("BAD-1")));
 
     // 2. min_protocol_version refused with UPDATE_REQUIRED on REGISTER3 and MENU; newer versions still allowed.
-    CHECK(old_peer.ask(register3("OLD-1", "psychonauts", "11")) == "PSYRELAY1|UPDATE_REQUIRED|psychonauts|12");
+    CHECK(old_peer.ask(register3("OLD-1", "psychonauts", "12")) == "PSYRELAY1|UPDATE_REQUIRED|psychonauts|13");
     CHECK(old_peer.ask(register3("OLD-2", "dcote", "11")) == "PSYRELAY1|UPDATE_REQUIRED|dcote|12");
-    CHECK(old_peer.ask("PSYRELAY1|MENU|psychonauts|11|OldRaz|raz,1,2,3") == "PSYRELAY1|UPDATE_REQUIRED|psychonauts|12");
+    CHECK(old_peer.ask("PSYRELAY1|MENU|psychonauts|12|OldRaz|raz,1,2,3") == "PSYRELAY1|UPDATE_REQUIRED|psychonauts|13");
     CHECK(old_peer.ask("PSYRELAY1|MENU|dcote|11|OldJack|jack,1,2,3") == "PSYRELAY1|UPDATE_REQUIRED|dcote|12");
     CHECK(old_peer.ask(register3("NEW-1", "psychonauts", "99")).starts_with(registered("NEW-1")));
 
     // 3. Level/mode checks: unknown Psychonauts level stays joinable by code but is hidden from LIST3;
     //    custom mod modes on valid Psychonauts levels stay publicly listed.
-    CHECK(host2.ask("PSYRELAY1|REGISTER3|MOD-1|1|8|tag_blitz|MCTC|Raz|1|0|Mod Room|psychonauts|12")
+    CHECK(host2.ask("PSYRELAY1|REGISTER3|MOD-1|1|8|tag_blitz|MCTC|Raz|1|0|Mod Room|psychonauts|13")
               .starts_with(registered("MOD-1")));
-    CHECK(old_peer.ask("PSYRELAY1|REGISTER3|FOR-1|1|8|coop|01_HOUSE|Other|1|0|Foreign|psychonauts|12")
+    CHECK(old_peer.ask("PSYRELAY1|REGISTER3|FOR-1|1|8|coop|01_HOUSE|Other|1|0|Foreign|psychonauts|13")
               .starts_with(registered("FOR-1")));
     const auto listed = browser.list("PSYRELAY1|LIST3|psychonauts");
     CHECK(listed.count("MOD-1") == 1);
@@ -1226,16 +1226,16 @@ void test_host_secret_32() {
     Peer old_host(server), host(server), moved_host(server), browser(server);
 
     // Older client (never uses secret) continues to work by source endpoint.
-    const std::string old_reg = old_host.ask(register3("OLD-SEC", "psychonauts", "12"));
+    const std::string old_reg = old_host.ask(register3("OLD-SEC", "psychonauts", "13"));
     CHECK(old_reg.starts_with(registered("OLD-SEC")));
-    CHECK(old_host.ask(register3("OLD-SEC", "psychonauts", "12")).starts_with(registered("OLD-SEC")));
+    CHECK(old_host.ask(register3("OLD-SEC", "psychonauts", "13")).starts_with(registered("OLD-SEC")));
     CHECK(old_host.ask("PSYRELAY1|HOST_PING|OLD-SEC|25").empty());
     old_host.ask("PSYRELAY1|UNREGISTER|OLD-SEC");
     CHECK(server.active_room_count() == 0);
     CHECK(server.host_secret_room_count() == 0);
 
     // New host receives a 32-hex secret in REGISTERED.
-    const std::string reg = host.ask(register3("SEC-1", "psychonauts", "12"));
+    const std::string reg = host.ask(register3("SEC-1", "psychonauts", "13"));
     const std::size_t last_bar = reg.rfind('|');
     CHECK(last_bar != std::string::npos);
     const std::string secret = reg.substr(last_bar + 1);
@@ -1245,11 +1245,11 @@ void test_host_secret_32() {
     CHECK(host.ask("PSYRELAY1|HOST_PING|SEC-1|33|" + secret).empty());
     CHECK(server.host_secret_room_count() == 1);
     CHECK(has(server.build_status_json(), "\"host_secret_rooms\": 1"));
-    CHECK(host.ask(register3("SEC-1", "psychonauts", "12")) == "PSYRELAY1|TAKEN|SEC-1");
-    CHECK(host.ask(register3("SEC-1", "psychonauts", "12") + "|" + std::string(32, '0')) == "PSYRELAY1|TAKEN|SEC-1");
+    CHECK(host.ask(register3("SEC-1", "psychonauts", "13")) == "PSYRELAY1|TAKEN|SEC-1");
+    CHECK(host.ask(register3("SEC-1", "psychonauts", "13") + "|" + std::string(32, '0')) == "PSYRELAY1|TAKEN|SEC-1");
 
     // Host behind a NAT port change can refresh and update ping using the secret.
-    CHECK(moved_host.ask(register3("SEC-1", "psychonauts", "12") + "|" + secret).starts_with(registered("SEC-1")));
+    CHECK(moved_host.ask(register3("SEC-1", "psychonauts", "13") + "|" + secret).starts_with(registered("SEC-1")));
     CHECK(moved_host.ask("PSYRELAY1|HOST_PING|SEC-1|44|" + secret).empty());
     CHECK(browser.list("PSYRELAY1|LIST3|psychonauts")["SEC-1"].ends_with("|44"));
 
@@ -1267,8 +1267,8 @@ void test_join_token_32() {
     CHECK(server.start(0));
     Peer host(server), priv_host(server), player(server);
 
-    CHECK(host.ask(register3("TOK-PUB", "psychonauts", "12")).starts_with(registered("TOK-PUB")));
-    CHECK(priv_host.ask(register3("TOK-PRV", "psychonauts", "12", "0")).starts_with(registered("TOK-PRV")));
+    CHECK(host.ask(register3("TOK-PUB", "psychonauts", "13")).starts_with(registered("TOK-PUB")));
+    CHECK(priv_host.ask(register3("TOK-PRV", "psychonauts", "13", "0")).starts_with(registered("TOK-PRV")));
 
     const std::string q_pub = "PSY2Q" + std::string("\x07") + "TOK-PUB" + std::string(16, 't');
     const std::string q_prv = "PSY2Q" + std::string("\x07") + "TOK-PRV" + std::string(16, 'p');
