@@ -123,11 +123,11 @@ void test_rooms_stay_in_their_game() {
     Peer camp_host(server), psy_host(server), dcote_host(server), hidden_host(server), browser(server);
     CHECK(camp_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
     CHECK(psy_host.ask(register3("CAMP-2", "psychonauts", "13")).starts_with(registered("CAMP-2")));
-    CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
+    CHECK(dcote_host.ask(register3("INNS-1", "dcote", "12")).starts_with(registered("INNS-1")));
     CHECK(hidden_host.ask(register3("INNS-2", "dcote", "12", "0")).starts_with(registered("INNS-2")));
 
     auto rooms = browser.list("PSYRELAY1|LIST3|psychonauts");
-    CHECK(rooms.size() == 2 && rooms["CAMP-1"].ends_with("|My room|12") && rooms["CAMP-2"].ends_with("|12"));
+    CHECK(rooms.size() == 2 && rooms["CAMP-1"].ends_with("|My room|13") && rooms["CAMP-2"].ends_with("|13"));
     rooms = browser.list("PSYRELAY1|LIST3|dcote");
     CHECK(rooms.size() == 1);
     CHECK(rooms["INNS-1"] == "PSYRELAY1|LOBBY|INNS-1|0.0.0.0|27777|1|8|coop|CAMA|Jack|0|My room|12");
@@ -284,7 +284,7 @@ void test_official_rooms() {
         CHECK(has(server.build_status_json(), "\"official\": true") && has(server.build_status_json(), "\"official_only\": false"));
         CHECK(has(server.build_prometheus_metrics(), "psynet_rooms_official{game=\"mygame\"} 1\n"));
         // A game without a key never hears about any of this.
-        CHECK(other.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
+        CHECK(other.ask(register3("INNS-1", "dcote", "12")).starts_with(registered("INNS-1")));
         CHECK(other.receive().empty());
         CHECK(browser.list("PSYRELAY1|LIST3|dcote").size() == 1);
     }
@@ -294,7 +294,7 @@ void test_official_rooms() {
     Peer release(server), newer(server), copy(server), hidden(server), other(server), browser(server);
     CHECK(host_signed(release, "GOOD-1", old_key, 1) == "PSYRELAY1|SIGNED|GOOD-1");
     CHECK(host_signed(newer, "GOOD-2", new_key, 2) == "PSYRELAY1|SIGNED|GOOD-2"); // both keys work during a change
-    CHECK(other.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")) && other.receive().empty());
+    CHECK(other.ask(register3("INNS-1", "dcote", "12")).starts_with(registered("INNS-1")) && other.receive().empty());
     CHECK(browser.list(list).size() == 2 && browser.list("PSYRELAY1|LIST3|dcote").size() == 1);
     // It stays official while it's open, and isn't asked again.
     CHECK(release.ask(register3("GOOD-1", "mygame")).starts_with(registered("GOOD-1")) && release.receive().empty());
@@ -386,7 +386,7 @@ void test_server_for_one_game() {
     CHECK(peer.ask("PSYRELAY1|PING|psychonauts") == "PSYRELAY1|UNSUPPORTED_GAME|psychonauts");
     CHECK(peer.ask("PSYRELAY1|PING|dcote") == "PSYRELAY1|PONG|0|0");
     CHECK(server.active_room_count() == 0);
-    CHECK(peer.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
+    CHECK(peer.ask(register3("INNS-1", "dcote", "12")).starts_with(registered("INNS-1")));
 }
 
 // Limits and proofs keep working however many addresses send at once.
@@ -508,7 +508,7 @@ void test_relay_routes() {
     CHECK(server.start(0));
     Peer psy_host(server), dcote_host(server), player(server), stranger(server);
     CHECK(psy_host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1")));
-    CHECK(dcote_host.ask(register3("INNS-1", "dcote")).starts_with(registered("INNS-1")));
+    CHECK(dcote_host.ask(register3("INNS-1", "dcote", "12")).starts_with(registered("INNS-1")));
     const std::string head = std::string("\x06") + "INNS-1";
     const std::string route = head + std::string(16, 'i');
     send_join(player, "PSY2Q" + route);
@@ -693,11 +693,11 @@ void test_host_ping() {
     const auto row = [&] { return browser.list("PSYRELAY1|LIST3|psychonauts")["CAMP-1"]; };
     for (const char* bad : {"0", "-4", "5001", "12x", ""}) CHECK(host.ask(std::string("PSYRELAY1|HOST_PING|CAMP-1|") + bad).empty());
     CHECK(other.ask("PSYRELAY1|HOST_PING|CAMP-1|42").empty()); // only the host can say
-    CHECK(row().ends_with("|My room|12"));
+    CHECK(row().ends_with("|My room|13"));
     CHECK(host.ask("PSYRELAY1|HOST_PING|CAMP-1|42").empty());
-    CHECK(row().ends_with("|My room|12|42"));
+    CHECK(row().ends_with("|My room|13|42"));
     CHECK(host.ask(register3("CAMP-1", "psychonauts")).starts_with(registered("CAMP-1"))); // kept by a refresh
-    CHECK(row().ends_with("|My room|12|42"));
+    CHECK(row().ends_with("|My room|13|42"));
 }
 
 void test_menu_players() {
