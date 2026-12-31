@@ -22,7 +22,7 @@ struct KnownGame {
 // The numbers come from kProtocolVersion in Brain Tumbler's src/net/packet.h and MP_VERSION in DCotE Launcher's
 // src/multiplayer/mp_net.h. Both games only let players with the same number play together, so min and current match.
 inline constexpr std::array<KnownGame, 2> kKnownGames = {{
-    {"psychonauts", "Psychonauts", 12, 12, "https://github.com/coreydwillis/brain-tumbler",
+    {"psychonauts", "Psychonauts", 13, 13, "https://github.com/coreydwillis/brain-tumbler",
      "^[A-Z]{2}([A-Z0-9]{2}(_[A-Z0-9]{1,8})?)?$", "^[A-Za-z0-9_-]{1,24}$"},
     {"dcote", "Call of Cthulhu: Dark Corners of the Earth", 12, 12, "https://github.com/coreydwillis/DCotE-Launcher",
      "", "^[A-Za-z0-9_-]{1,24}$"},
