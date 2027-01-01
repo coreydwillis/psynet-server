@@ -48,6 +48,15 @@ The server refuses games that aren't listed, and won't start if the list has a m
 - [Protocol](docs/protocol.md): how a game registers, lists and joins rooms
 - [Security](SECURITY.md): what the server protects, and what it doesn't
 
+## Related Projects
+
+The PsyNet stack splits server, launcher, overlay, and gameplay networking across four parts (see [coreydwillis/psynet-ui#9](https://github.com/coreydwillis/psynet-ui/issues/9)):
+
+- **`psynet-server` (this repo):** directory, encrypted `PSYRELAY1` relay, STUN setup, admin CLI, and wire protocol specification.
+- **[Psylaunch](https://github.com/coreydwillis/Psylaunch):** out-of-process desktop launcher handling pre-launch multiplayer UX, manifest/session handoff files, and URI/invite dispatch.
+- **[psynet-ui](https://github.com/coreydwillis/psynet-ui):** in-process C/C++ in-game overlay core with zero sockets, plus an optional `psynet_directory` library ([coreydwillis/psynet-ui#44](https://github.com/coreydwillis/psynet-ui/issues/44)) for room listing (`LIST3` + `LIST_CHALLENGE`), lookup (`LOOKUP3`), `PING`, and menu presence (`MENU` / `MENU_LEAVE`).
+- **Each game:** joining, `PSYRELAY1` relay traffic, encryption, chat delivery, LAN discovery, and game state sync.
+
 ## Build Without Docker
 
 ```sh
